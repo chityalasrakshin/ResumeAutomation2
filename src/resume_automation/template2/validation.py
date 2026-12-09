@@ -12,7 +12,8 @@ from .section_evidence import explicit_sections, field_values
 from .skill_lists import source_skill
 
 
-def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None, repair_metadata=False):
+def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None, repair_metadata=False,
+           discard_unverified=False):
     issues = list(source.warnings) + (source_coverage(data, source) if coverage is None else coverage)
     if data.confidence_score < 0.90:
         issues.append(f"Low extraction confidence ({data.confidence_score}).")
@@ -30,6 +31,7 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
         return bool(quote and re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", evidence, flags))
 
     def check(label, values, evidence=text, *, flags=re.I):
+        verified = []
         if not values:
             issues.append(f"Missing {label}.")
         # Education field separators can be literal pipes, line breaks or table cells.
@@ -42,13 +44,17 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
                 issues.append(issue)
                 if unsupported is not None and value.strip():
                     unsupported.append(issue)
+            else:
+                verified.append(value)
+        return verified
 
     header = [line.strip("# |") for line in (source.text or source.pdf_text).splitlines() if line.strip()][:2]
     name_evidence = text
     if (len(header) == 2 and valid_name(header[0]) and
             (title_role(header[1]) or re.match(r"(?:e-?mail|phone|mobile)\s*:", header[1], re.I))):
         name_evidence = quote_text(header[0])
-    check("candidate name", [data.full_name], name_evidence)
+    if not check("candidate name", [data.full_name], name_evidence) and discard_unverified:
+        data.full_name = header[0] if name_evidence != text else ""
     for field in ("email", "phone"):
         value = getattr(data, field)
         check(field, [value] if value else [])
@@ -59,7 +65,10 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
         evidence = "\n".join(quote_text("\n".join(items)) for items in sections) if sections else text
         values = getattr(data, field)
         if values or sections or heading in (SUMMARY, CERTS):
-            check(field, values, evidence)
+            verified = check(field, values, evidence)
+            if discard_unverified:
+                setattr(data, field, verified)
+                values = verified
         if sections:
             extracted = compact(" ".join(values))
             for item in sections[0]:
@@ -109,6 +118,8 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
                 issues.append(issue)
                 if unsupported is not None:
                     unsupported.append(issue)
+                if discard_unverified:
+                    project.duration = ""
         if record and not named and (record in source.tables or not any(map(structured_header, (native, markdown)))):
             blocks.append(record.text)
             if record.overview and not project.description:
@@ -121,8 +132,11 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
             if field == "description" and not project.description:
                 continue
             field_evidence = evidence if field == "description" else metadata_evidence
-            check(f"{label} {field}", [getattr(project, field)], field_evidence)
-        check(f"{label} responsibilities", project.responsibilities, evidence)
+            if not check(f"{label} {field}", [getattr(project, field)], field_evidence) and discard_unverified:
+                setattr(project, field, "")
+        duties = check(f"{label} responsibilities", project.responsibilities, evidence)
+        if discard_unverified:
+            project.responsibilities = duties
         for field in ("client", "employer", "location", "domain", "environment", "project_type"):
             if value := getattr(project, field):
                 if repair_metadata and not matches(value, metadata_evidence):
@@ -134,4 +148,9 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
                 check(f"{label} {field}", [value], metadata_evidence)
         for group in project.contribution_groups:
             check(f"{label} contribution group", [group.heading, *group.items], evidence)
+        if discard_unverified:
+            project.contribution_groups = [
+                group for group in project.contribution_groups
+                if all(matches(value, evidence) for value in (group.heading, *group.items))
+            ]
     return issues

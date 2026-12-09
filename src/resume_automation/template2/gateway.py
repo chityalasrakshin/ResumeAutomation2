@@ -1,6 +1,7 @@
 """Coforge gateway configuration, request contracts, retries, and caption requests."""
 
 import json
+import os
 import time
 from typing import Literal
 
@@ -154,7 +155,7 @@ class CustomLLM(LLM):
 
 
 def configured_llm() -> CustomLLM:
-    key = setting("API_KEY", "").strip()
+    key = os.getenv("API_KEY", "").strip()
     if not key:
         raise BatchError("The extraction service is not configured. Contact the operator.", status=503)
     return CustomLLM(
@@ -162,7 +163,7 @@ def configured_llm() -> CustomLLM:
         endpoint_url=setting("API_URL", API_URL),
         api_key=SecretStr(key),
         fallback_api_key=SecretStr(fallback)
-        if (fallback := setting("FALLBACK_API_KEY", "").strip())
+        if (fallback := os.getenv("FALLBACK_API_KEY", "").strip())
         else None,
         max_tokens=int(setting("MAX_TOKENS", "4000")),
     )

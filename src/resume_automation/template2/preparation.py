@@ -229,7 +229,7 @@ def prepare_resume(source, extractor):
     corrections = []
     verified_skills = {}
     attempts = 2 if extractor is extract_source else 1
-    for _ in range(attempts):
+    for attempt in range(attempts):
         raw = extractor(source, corrections=corrections) if corrections else extractor(source)
         resume = CoforgeResumeSchema.model_validate(raw)
         details = []
@@ -241,21 +241,29 @@ def prepare_resume(source, extractor):
             resume.technical_skills.setdefault(category, []).extend(entries)
         resume.technical_skills = CoforgeResumeSchema.clean_skills(resume.technical_skills)
         verified_skills = resume.technical_skills
-        warnings = verify(resume, source, coverage, unsupported=corrections, repair_metadata=True)
-        has_content = any((resume.profile_summary, resume.projects, resume.technical_skills,
+        final_attempt = attempt == attempts - 1
+        warnings = verify(resume, source, coverage, unsupported=corrections, repair_metadata=True,
+                          discard_unverified=final_attempt)
+        projects_have_content = any(
+            project.project_title or project.organization_name or project.client or project.employer
+            or project.role or project.description or project.responsibilities or project.contribution_groups
+            for project in resume.projects
+        )
+        has_content = any((resume.profile_summary, projects_have_content, resume.technical_skills,
                            resume.certifications, resume.education, resume.achievements, details))
         if not has_content:
+            if final_attempt:
+                raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
             corrections.append("No resume sections were extracted.")
         elif not resume.projects and any(
             project_heading(line.strip()) or dated_role(line.replace("\t", "|"))
             for line in (source.text or source.pdf_text).splitlines()
         ):
             corrections.append("Extract the engagements shown in the project and dated role headings.")
-        if not corrections:
+        if final_attempt or not corrections:
             resume.full_name = resume.full_name.strip() or "Candidate Profile"
             resume.technical_skills = organize_skills(resume.technical_skills, source.text or source.pdf_text)
             return resume, details, warnings
-    raise BatchError("The extracted resume fields could not be verified against the original file. Retry this file.")
 
 
 def prepare_source_only(source):

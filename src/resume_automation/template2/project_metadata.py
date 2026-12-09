@@ -12,6 +12,7 @@ from .overviews import (
     sections,
 )
 from .presentation import DATE_RANGE, display_duration
+from .section_evidence import dated_role
 
 
 def _key(value):
@@ -100,6 +101,8 @@ def _layout_blocks(projects, lines):
                 prev = lines[start - 1]
                 if not prev.startswith(("-", "•")) and _key(prev).endswith(", " + _key(project.location)):
                     start -= 1
+        if start and start - 1 in roles and dated_role(lines[start - 1].replace("\t", "|")):
+            start -= 1
         starts[i] = start
     boundaries = sorted({*starts.values(), *roles, len(lines),
                          *(i for i, line in enumerate(lines) if SECTION_END.fullmatch(line)
@@ -119,6 +122,8 @@ def _layout_blocks(projects, lines):
         candidates = []
         for i, heading in roles.items():
             role_cells = re.split(r"\s*[,|\t→]\s*|\s+[–—-]\s+", lines[i])
+            if header := dated_role(lines[i].replace("\t", "|")):
+                role_cells.append(header["role"])
             if not project.role or _key(project.role) not in {_key(cell) for cell in role_cells}:
                 continue
             body = block(i)

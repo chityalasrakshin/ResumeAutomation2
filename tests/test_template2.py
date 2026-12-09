@@ -17,9 +17,9 @@ from resume_automation.pipeline import build_graph
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.conversion import render_document
-from resume_automation.studio.uploads import BatchError
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.extraction import SourceDocument, extract_source
+from resume_automation.template2.gateway import configured_llm
 from resume_automation.template2.mapping import (
     AWARDS,
     CERTS,
@@ -163,6 +163,44 @@ class MappingTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
+    @patch.dict(os.environ, {"API_KEY": "shared", "FALLBACK_API_KEY": "shared-backup",
+                             "TEMPLATE2_API_KEY": "old", "TEMPLATE2_FALLBACK_API_KEY": "old-backup"})
+    def test_gateway_uses_shared_credentials(self):
+        llm = configured_llm()
+        self.assertEqual(llm.api_key.get_secret_value(), "shared")
+        self.assertEqual(llm.fallback_api_key.get_secret_value(), "shared-backup")
+
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_project_keeps_its_dated_role_header_above_the_title(self, gateway):
+        source = (
+            "Test Candidate\nProfessional Experience\n"
+            "Senior Engineer, Example Systems | Remote | Jan 2023 - Present\n"
+            "Project: Claims Portal\nResponsibilities:\n- Validated claims.\n"
+            "Analyst, Example Bank | Remote | Jan 2020 - Dec 2022\n"
+            "Project: Billing Portal\nResponsibilities:\n- Reviewed bills.\n"
+        )
+        projects = [
+            dict(project_title=title, organization_name=organization, role=role, duration="",
+                 description="", descriptive_title=False, responsibilities=[duty])
+            for title, organization, role, duty in (
+                ("Claims Portal", "Example Systems", "Senior Engineer", "Validated claims."),
+                ("Billing Portal", "Example Bank", "Analyst", "Reviewed bills."),
+            )
+        ]
+        gateway.return_value = router_json(dict(
+            payload(), projects=projects, email=None, phone=None, technical_skills={},
+            profile_summary=[], certifications=[],
+        ))
+        with TemporaryDirectory() as tmp:
+            word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            lines = [p.text for p in Document(word).paragraphs]
+        self.assertEqual(gateway.call_count, 1)
+        for number, project in enumerate(projects, 1):
+            start = lines.index(f"Project {number}: {project['project_title']}")
+            self.assertIn(f"Organization: {project['organization_name']}", lines[start:start + 7])
+            self.assertIn(f"Role: {project['role']}", lines[start:start + 7])
+            self.assertIn(project["responsibilities"][0], lines[start:start + 10])
+
     def test_source_table_restores_two_qualifications_combined_by_gateway(self):
         doc = Document()
         doc.add_paragraph("Taylor Example")
@@ -438,9 +476,10 @@ class PublicationTests(unittest.TestCase):
         gateway.reset_mock()
         gateway.side_effect = [router_json(dict(data, profile_summary=["Invented claim."]))] * 2
         with TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(BatchError, "could not be verified"):
-                render_document(".txt", source, Path(tmp), template_id="template2")
-            self.assertEqual(list(Path(tmp).glob("*.docx")), [])
+            path, warnings = render_document(".txt", source, Path(tmp), template_id="template2")
+            self.assertGreater(warnings, 0)
+            self.assertIn("Builds tools.", [p.text for p in Document(path).paragraphs])
+            self.assertNotIn("Invented claim.", [p.text for p in Document(path).paragraphs])
         self.assertEqual(gateway.call_count, 2)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
@@ -586,7 +625,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(paragraphs.count("Key Contributions:"), 2)
         self.assertFalse(any("Mentored trainees" in p or p == "Client: Provider" for p in paragraphs))
 
-    def test_unsupported_facts_block_studio_publication_and_trigger_manual_review(self):
+    def test_studio_omits_unsupported_facts_and_manual_workflow_requests_review(self):
         source = "Test Candidate\nProject 1: Migration\nRole: Engineer\nDuration: Jan 2021 - Dec 2021"
         project = dict(project_title="Migration", organization_name="", role="Engineer",
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
@@ -595,15 +634,18 @@ class PublicationTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
                                                 return_value=data):
             root = Path(tmp)
-            with self.assertRaisesRegex(BatchError, "could not be verified"):
-                render_document(".txt", source.encode(), root, template_id="template2")
+            document, warnings = render_document(".txt", source.encode(), root, template_id="template2")
+            paragraphs = [p.text for p in Document(document).paragraphs]
+            self.assertIn("Project 1: Migration", paragraphs)
+            self.assertNotIn("Invented achievement.", paragraphs)
+            self.assertGreater(warnings, 0)
             path = root / "source.txt"
             path.write_text(source, encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
             self.assertTrue(graph.invoke({"file_path": str(path), "template_id": "template2"}, config)["__interrupt__"])
             self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
-            self.assertEqual(list(root.glob("**/*.docx")), [])
+            self.assertEqual(list(root.glob("**/*.docx")), [document])
 
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()
