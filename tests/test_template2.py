@@ -17,6 +17,7 @@ from resume_automation.pipeline import build_graph
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.conversion import render_document
+from resume_automation.studio.uploads import BatchError
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.extraction import SourceDocument, extract_source
 from resume_automation.template2.mapping import (
@@ -240,26 +241,19 @@ class PublicationTests(unittest.TestCase):
                   "- Executed user acceptance testing (UAT).\n- Maintained the Arrow connector.\n"
                   "Interpersonal Skills\nPublic speaking")
         with TemporaryDirectory() as tmp:
-            for source_only in (True, False):
-                # In the second run an unrelated identity mismatch forces local recovery.
-                model = dict(payload(), full_name="Wrong Name", projects=[], profile_summary=[], certifications=[],
-                             technical_skills={"Data Integration": ["Arrow", "InventedTool"]})
-                with self.subTest(source_only=source_only), patch("resume_automation.template2.conversion.extract_source",
-                                                                 return_value=model):
-                    document, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2",
-                                                  source_only=source_only)
-                    lines = [p.text for p in Document(document).paragraphs]
-                    start = lines.index("TECHNICAL SKILLS") + 1
-                    end = lines.index("Projects Details:", start)
-                    expected = ["Test Management Tools: Zephyr, Jira", "Tools & Technologies: Playwright, DuckDB, Polars",
-                                "Modules & Products: Billing, Inventory, Treasury",
-                                "Platforms: Public Cloud (Service A), Private Cloud (Service B)",
-                                "Methodologies & Frameworks: iterative delivery methodology",
-                                "Programming Languages: Go", "Databases: PostgreSQL", "Build Tools: Gradle",
-                                "Testing Methods: user acceptance testing (UAT)"]
-                    if not source_only:
-                        expected.append("Data Integration: Arrow")
-                    self.assertCountEqual(lines[start:end], expected)
+            document, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2",
+                                          source_only=True)
+            lines = [p.text for p in Document(document).paragraphs]
+            start = lines.index("TECHNICAL SKILLS") + 1
+            end = lines.index("Projects Details:", start)
+            self.assertCountEqual(lines[start:end], [
+                "Test Management Tools: Zephyr, Jira", "Tools & Technologies: Playwright, DuckDB, Polars",
+                "Modules & Products: Billing, Inventory, Treasury",
+                "Platforms: Public Cloud (Service A), Private Cloud (Service B)",
+                "Methodologies & Frameworks: iterative delivery methodology",
+                "Programming Languages: Go", "Databases: PostgreSQL", "Build Tools: Gradle",
+                "Testing Methods: user acceptance testing (UAT)",
+            ])
 
     def test_plain_text_summary_joins_wraps_and_preserves_sentence_boundaries(self):
         source = ("Morgan Blake\nProfile Summary\nBuilds integrations for\nBanking Operations"
@@ -441,6 +435,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(gateway.call_count, 2)
         self.assertIn("Inspect profile_summary", gateway.call_args.args[0])
 
+        gateway.reset_mock()
+        gateway.side_effect = [router_json(dict(data, profile_summary=["Invented claim."]))] * 2
+        with TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(BatchError, "could not be verified"):
+                render_document(".txt", source, Path(tmp), template_id="template2")
+            self.assertEqual(list(Path(tmp).glob("*.docx")), [])
+        self.assertEqual(gateway.call_count, 2)
+
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_combined_domain_never_blocks_or_contaminates_template_two(self, gateway):
         description = "Bank Data Services exchanged Anti Money Laundering (AML) reports."
@@ -497,9 +499,12 @@ class PublicationTests(unittest.TestCase):
             self.assertIn("QA: Load testing, system testing, sanity testing, REST API testing", paragraphs)
             self.assertLess(paragraphs.index("Led quality engineering."),
                             paragraphs.index("Reviewed automation code with the team."))
+            corrected = router_json(data)
             projects[0]["responsibilities"] = ["Led quality engineering."]
-            gateway.return_value = router_json(data)
+            gateway.reset_mock()
+            gateway.side_effect = [router_json(data), corrected]
             path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+            self.assertEqual(gateway.call_count, 2)
             paragraphs = [p.text for p in Document(path).paragraphs]
             self.assertEqual(paragraphs.count("Led quality engineering."), 1)
             self.assertGreater(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Principal Engineer"))
@@ -581,7 +586,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(paragraphs.count("Key Contributions:"), 2)
         self.assertFalse(any("Mentored trainees" in p or p == "Client: Provider" for p in paragraphs))
 
-    def test_unsupported_facts_are_excluded_from_studio_and_still_flagged_for_manual_review(self):
+    def test_unsupported_facts_block_studio_publication_and_trigger_manual_review(self):
         source = "Test Candidate\nProject 1: Migration\nRole: Engineer\nDuration: Jan 2021 - Dec 2021"
         project = dict(project_title="Migration", organization_name="", role="Engineer",
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
@@ -590,18 +595,15 @@ class PublicationTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
                                                 return_value=data):
             root = Path(tmp)
-            document, _ = render_document(".txt", source.encode(), root, template_id="template2")
-            paragraphs = [p.text for p in Document(document).paragraphs]
-            self.assertIn("Project 1: Migration", paragraphs)
-            self.assertIn("Role: Engineer", paragraphs)
-            self.assertNotIn("Invented achievement.", paragraphs)
+            with self.assertRaisesRegex(BatchError, "could not be verified"):
+                render_document(".txt", source.encode(), root, template_id="template2")
             path = root / "source.txt"
             path.write_text(source, encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
             self.assertTrue(graph.invoke({"file_path": str(path), "template_id": "template2"}, config)["__interrupt__"])
             self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
-            self.assertEqual(list(root.glob("**/*.docx")), [document])
+            self.assertEqual(list(root.glob("**/*.docx")), [])
 
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()

@@ -21,8 +21,6 @@ def main():
     stop = Event()
     thread = None
     if args.mode != "web":
-        if not os.getenv("API_KEY", "").strip():
-            logging.getLogger(__name__).info("Template 2 can use local extraction. Template 1 requires its configured gateway.")
         if not settings.template.is_file():
             parser.error("The configured Word template is missing.")
     try:

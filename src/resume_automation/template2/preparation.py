@@ -1,9 +1,6 @@
 """Prepare source-backed data for unattended conversion with either Word master."""
 
-import logging
 import re
-
-from requests import RequestException
 
 from ..studio.uploads import BatchError
 from .coverage import source_coverage
@@ -39,8 +36,6 @@ from .skill_lists import organize_skills, recover_skill_lists
 from .summary import summary_items
 from .validation import verify
 
-log = logging.getLogger(__name__)
-
 _NAME_FIELD = re.compile(r"^(?:(?:full|consultant|candidate)\s+)?name\s*[:|]\s*([^|]+)", re.I)
 _PRIVATE_SECTION = re.compile(r"personal (?:details|information)|visa details|references?|declaration", re.I)
 _NUMBERED_CLIENT = re.compile(r"^\d+[.)]?\s+client(?: name)?\s*[:–—-]\s*(.+)", re.I)
@@ -54,15 +49,15 @@ def source_line(raw):
     return mask(line).strip(" \uf0b7•|")
 
 
-def source_resume(source, *, verified_skills=None):
-    """Read explicit sections, fields and dated role headers when AI extraction needs recovery."""
+def source_resume(source):
+    """Read explicit sections, fields and dated role headers for source-only extraction."""
     resume = CoforgeResumeSchema(full_name="", projects=[], technical_skills={}, certifications=[], profile_summary=[])
     sections = {SUMMARY: resume.profile_summary, AWARDS: resume.achievements,
                 CERTS: resume.certifications, EDUCATION: resume.education}
     section = SUMMARY
     project = None
     description = False
-    skills = {category: values.copy() for category, values in (verified_skills or {}).items()}
+    skills = {}
     in_header = True
     preamble = []
 
@@ -227,17 +222,16 @@ def source_resume(source, *, verified_skills=None):
 
 
 def prepare_resume(source, extractor):
-    """Check structured extraction, retry substantive discrepancies, then use original text."""
+    """Check structured extraction and retry substantive discrepancies."""
+    if extractor is None:
+        return prepare_source_only(source)
+
     corrections = []
     verified_skills = {}
     attempts = 2 if extractor is extract_source else 1
-    for _ in range(attempts if extractor is not None else 0):
-        try:
-            raw = extractor(source, corrections=corrections) if corrections else extractor(source)
-            resume = CoforgeResumeSchema.model_validate(raw)
-        except (RequestException, ValueError) as exc:
-            log.warning("Using source extraction after %s", type(exc).__name__)
-            break
+    for _ in range(attempts):
+        raw = extractor(source, corrections=corrections) if corrections else extractor(source)
+        resume = CoforgeResumeSchema.model_validate(raw)
         details = []
         corrections = []
         coverage = source_coverage(resume, source, repair=True, additional_details=details, unresolved=corrections)
@@ -261,7 +255,11 @@ def prepare_resume(source, extractor):
             resume.full_name = resume.full_name.strip() or "Candidate Profile"
             resume.technical_skills = organize_skills(resume.technical_skills, source.text or source.pdf_text)
             return resume, details, warnings
-    resume = source_resume(source, verified_skills=verified_skills)
+    raise BatchError("The extracted resume fields could not be verified against the original file. Retry this file.")
+
+
+def prepare_source_only(source):
+    resume = source_resume(source)
     resume.technical_skills = organize_skills(resume.technical_skills, source.text or source.pdf_text)
     details = []
     if any(p.client for p in resume.projects):

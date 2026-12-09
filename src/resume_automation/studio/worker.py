@@ -14,7 +14,8 @@ import requests
 from pydantic import ValidationError
 
 from ..extraction import GatewayOutputError, validation_paths
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from ..template2.gateway import GatewayOutputError as Template2GatewayOutputError
+from ..template_registry import get_template
 from .config import Settings
 from .conversion import convert, published_document
 from .store import Store
@@ -23,26 +24,23 @@ from .uploads import BatchError
 log = logging.getLogger(__name__)
 
 
-def process_slot(store, batch, lease, slot, folder, *, source_only=False):
+def process_slot(store, batch, lease, slot, folder):
     source = store.source(batch, slot)
     target = folder / str(slot)
     target.mkdir(parents=True, exist_ok=True)
     try:
         result = convert(source["suffix"], source["source"], target, store.settings.template,
-                         template_id=source["template_id"], source_only=source_only)
+                         template_id=source["template_id"])
     except Exception as exc:
         location = traceback.extract_tb(exc.__traceback__)[-1]
         log.error("Conversion failed batch=%s slot=%s error_type=%s function=%s line=%s",
                   batch, slot, type(exc).__name__, location.name, location.lineno)
-        if canonical_id(source["template_id"]) != DEFAULT_TEMPLATE_ID and not source_only and not isinstance(exc, BatchError):
-            # Let the supervisor recover a published document or launch local extraction.
-            return False
         if isinstance(exc, BatchError):
             message = str(exc)
         elif isinstance(exc, ValidationError):
             log.error("Gateway validation batch=%s slot=%s fields=%s", batch, slot, ", ".join(validation_paths(exc)))
             message = "The extraction service returned invalid resume fields after a retry. Retry this file."
-        elif isinstance(exc, GatewayOutputError):
+        elif isinstance(exc, (GatewayOutputError, Template2GatewayOutputError)):
             message = "The extraction service returned an incomplete response. Check the model's output budget and retry."
         elif isinstance(exc, requests.RequestException):
             message = "The extraction service is unavailable. Try again later."
@@ -74,10 +72,9 @@ def clean_scratch(store):
                 pass
 
 
-def run_slot(store, batch, lease, slot, folder, *, source_only=False):
-    options = ["--source-only"] if source_only else []
+def run_slot(store, batch, lease, slot, folder):
     child = subprocess.Popen(
-        [sys.executable, "-m", "resume_automation.studio.worker", *options, batch, lease, str(slot)],
+        [sys.executable, "-m", "resume_automation.studio.worker", batch, lease, str(slot)],
         start_new_session=os.name != "nt",
         env={**os.environ, "STUDIO_DATA_DIR": str(store.settings.directory)},
     )
@@ -110,10 +107,6 @@ def run_slot(store, batch, lease, slot, folder, *, source_only=False):
                 return
             preview = pdf.read_bytes()
         store.save(batch, lease, slot, document.name, document.read_bytes(), preview, 1)
-    elif (not source_only and canonical_id(store.source(batch, slot)["template_id"]) != DEFAULT_TEMPLATE_ID
-          and store.renew(batch, lease, slot)):
-        # A crash or slow gateway before publication gets one independent local pass.
-        run_slot(store, batch, lease, slot, folder, source_only=True)
     else:
         store.fail_slot(batch, lease, slot, message)
 
@@ -164,6 +157,5 @@ def serve_worker(settings, stop):
 if __name__ == "__main__":
     settings = Settings.load()
     batch, lease, slot = sys.argv[-3:]
-    finished = process_slot(Store(settings), batch, lease, int(slot), settings.directory / "work" / batch / lease,
-                            source_only="--source-only" in sys.argv[1:-3])
+    finished = process_slot(Store(settings), batch, lease, int(slot), settings.directory / "work" / batch / lease)
     sys.exit(0 if finished else 1)

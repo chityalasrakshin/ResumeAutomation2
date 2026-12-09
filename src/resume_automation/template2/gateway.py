@@ -8,6 +8,7 @@ import requests
 from langchain_core.language_models import LLM
 from pydantic import Field, SecretStr
 
+from ..studio.uploads import BatchError
 from .config import setting
 from .schema import Contract, router_schema
 
@@ -155,7 +156,7 @@ class CustomLLM(LLM):
 def configured_llm() -> CustomLLM:
     key = setting("API_KEY", "").strip()
     if not key:
-        raise ValueError("Set the Coforge API_KEY in the project .env or environment.")
+        raise BatchError("The extraction service is not configured. Contact the operator.", status=503)
     return CustomLLM(
         model=setting("MODEL_NAME", "gpt-5-2"),
         endpoint_url=setting("API_URL", API_URL),

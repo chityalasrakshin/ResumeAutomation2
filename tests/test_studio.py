@@ -16,6 +16,7 @@ from zipfile import ZipFile
 
 from docx import Document
 from PIL import Image
+from requests import HTTPError
 
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import MIB, Settings
@@ -211,36 +212,42 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(result["files"][1]["preview"])
         self.assertTrue(result["files"][2]["preview"])
 
-    def test_timed_out_extraction_recovers_from_source_before_the_next_slot(self):
-        content = b"Test Candidate\nProject 1: Atlas\nRole: Analyst\nResponsibilities:\n- Checked reports."
-        files = [Upload("resume.txt", ".txt", content)] * 2
-        batch = self.store.submit("owner", "recover", files, template_id="template2")
+    def test_template2_extraction_failures_are_reported_and_later_slots_finish(self):
+        content = b"Test Candidate\nProfessional Summary\nChecked reports."
+        files = [Upload("resume.txt", ".txt", content)] * 3
+        batch = self.store.submit("owner", "gateway-failure", files, template_id="template2")
         runs = []
 
         def launch(command, **kwargs):
             _, lease, slot = command[-3:]
-            local = "--source-only" in command
-            runs.append((slot, local))
+            self.assertNotIn("--source-only", command)
+            runs.append(slot)
             child = Mock(pid=12345)
-            if slot == "1" and not local:
+            if slot == "1":
                 child.wait.side_effect = [subprocess.TimeoutExpired(command, 1), 0]
             else:
                 folder = self.settings.directory / "work" / batch / lease
-                process_slot(self.store, batch, lease, int(slot), folder, source_only=local)
+                process_slot(self.store, batch, lease, int(slot), folder)
                 child.wait.return_value = 0
             return child
 
+        extracted = dict(full_name="Test Candidate", projects=[], technical_skills={},
+                         certifications=[], profile_summary=["Checked reports."])
         with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
             "resume_automation.studio.worker.os.killpg", create=True
         ), patch("resume_automation.studio.conversion.optional_preview", return_value=None), patch(
-            "resume_automation.template2.conversion.extract_source", side_effect=ValueError("Invalid structured response")
+            "resume_automation.template2.conversion.extract_source", side_effect=[HTTPError(), extracted]
         ):
             self.assertTrue(run_once(self.store))
-        self.assertEqual(runs, [("1", False), ("1", True), ("2", False)])
-        self.assertEqual(self.store.status(batch, "owner")["completed"], 2)
-        for slot in (1, 2):
-            _, data = self.store.artifact(batch, "owner", slot, preview=False)
-            self.assertIn("Checked reports.", [p.text for p in Document(BytesIO(data)).paragraphs])
+        self.assertEqual(runs, ["1", "2", "3"])
+        status = self.store.status(batch, "owner")
+        self.assertEqual((status["state"], status["completed"], status["failed"]), ("partial", 1, 2))
+        self.assertIn("time limit", status["files"][0]["error"])
+        self.assertIn("extraction service is unavailable", status["files"][1]["error"])
+        for file in status["files"][:2]:
+            self.assertIsNone(file["download_url"])
+        _, data = self.store.artifact(batch, "owner", 3, preview=False)
+        self.assertIn("Checked reports.", [p.text for p in Document(BytesIO(data)).paragraphs])
 
     def test_existing_database_is_migrated_with_old_downloads_intact(self):
         batch = self.store.submit("owner", "test", self.uploads[:1])
