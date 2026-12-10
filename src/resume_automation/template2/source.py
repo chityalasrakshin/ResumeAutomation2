@@ -219,6 +219,7 @@ def read_evidence(suffix, content):
     source = load_source(
         suffix,
         content,
+        preserve_layout=True,
         capture_pdf=capture,
         capture_word=lambda doc, lines: word.extend(word_evidence(doc, lines)),
     )

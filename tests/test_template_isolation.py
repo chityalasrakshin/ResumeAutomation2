@@ -33,16 +33,21 @@ class TemplateIsolationTests(TestCase):
         self.assertEqual(original_llm().model, "original")
         self.assertEqual(universal_llm().model, "universal")
 
-    def test_identical_ai_response_uses_each_templates_own_project_title_rules(self):
+    def test_template_two_matches_the_original_gateway_contract_and_project_titles(self):
+        self.assertEqual(universal_extraction.SYSTEM, original_extraction.SYSTEM)
+        self.assertEqual(universal_extraction.schema, original_extraction.schema)
         data = payload()
         for project in data["projects"]:
             project.update(project_title="Customer Billing Platform", descriptive_title=True)
-        evidence = "Org 3\nProject: ePay 2.0\nOrg 2\nOrg 1"
-        for engine, expected in (
-                (original_extraction, ["ePay 2.0", "Customer Billing Platform", "Customer Billing Platform"]),
-                (universal_extraction, ["ePay 2.0", "", ""])):
+        data["projects"][-1].update(project_title="", descriptive_title=False, role="Engineer")
+        evidence = "Org 3\nProject: ePay 2.0\nOrg 2\nOrg 1\nEngineer"
+        for engine in (original_extraction, universal_extraction):
             with self.subTest(engine=engine.__name__), patch.object(
                 engine, "call_coforge_ai_studio", return_value=router_json(data)
-            ):
+            ), patch.object(engine, "request_captions", return_value=["Retail Invoice Migration"]) as caption:
                 resume = engine.extract_source(engine.SourceDocument(evidence, []))
-                self.assertEqual([project["project_title"] for project in resume["projects"]], expected)
+                self.assertEqual([project["project_title"] for project in resume["projects"]],
+                                 ["ePay 2.0", "Customer Billing Platform", "Retail Invoice Migration"])
+                self.assertEqual([project["descriptive_title"] for project in resume["projects"]],
+                                 [False, True, True])
+                caption.assert_called_once()

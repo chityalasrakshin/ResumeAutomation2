@@ -1,15 +1,11 @@
 """Compare identifiable source content with the fields destined for the resume."""
+
 import re
 from collections import Counter
 
-from .mapping import EDUCATION, SUMMARY
-from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, RESPONSIBILITIES, sections
-from .presentation import DATE_RANGE, display_duration, project_date_key
-from .project_metadata import listed_project, overview_records, project_blocks
+from .extraction import overview_records, project_blocks, recover_skill_lists
+from .overviews import RESPONSIBILITIES, sections
 from .schema import CoforgeResumeSchema, school_qualification
-from .section_evidence import employment_periods, explicit_sections
-from .skill_lists import recover_skill_lists, source_skill
-from .summary import summary_items
 
 
 def normalized(value):
@@ -69,14 +65,9 @@ def listed_items(text, heading):
         yield item
 
 
-def source_coverage(data, source, *, repair=False, additional_details=None, unresolved=None):
+def source_coverage(data, source, *, repair=False, additional_details=None):
     """Repair attributable omissions and optionally retain unassigned evidence for Studio."""
     issues = []
-    def report(issue, *, retained=False):
-        issues.append(issue)
-        if unresolved is not None and not retained:
-            unresolved.append(issue)
-
     def compare_items(label, items, expected):
         expected = list(expected)
         if repair:
@@ -93,26 +84,14 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
                 items.insert(position, value)
                 combined = " ".join(items)
             else:
-                report(f"Missing {label} from source: {value!r}.")
+                issues.append(f"Missing {label} from source: {value!r}.")
 
-    readings = [explicit_sections(text) for text in (source.text, source.pdf_text)]
-    degrees_in_source = readings[0].get(EDUCATION) or readings[1].get(EDUCATION, [])
-    entries = [v for v in degrees_in_source if not school_qualification(v)]
-    section_text = compact(" ".join(entries))
-    if repair and entries and all(compact(item) in section_text for item in data.education):
-        data.education = entries
-    else:
-        compare_items("degree", data.education, entries)
+    degree_heading = r"education(?:al qualifications?)?|academic qualifications?"
+    entries = list(listed_items(source.text, degree_heading)) or listed_items(source.pdf_text, degree_heading)
+    compare_items("degree", data.education, (v for v in entries if not school_qualification(v)))
     degrees = {normalized(v).rstrip(".") for v in data.education}
-    summary = next((reading[SUMMARY] for reading in readings if reading.get(SUMMARY)), [])
-    summary = [item for item in summary if normalized(item).rstrip(".") not in degrees]
-    if repair:
-        data.profile_summary = summary_items(data.profile_summary)
-        evidence = compact(" ".join(summary))
-        if summary and all(compact(item) in evidence for item in data.profile_summary):
-            data.profile_summary = summary
-    compare_items("profile summary item", data.profile_summary, summary)
     for label, items, heading in [
+        ("profile summary item", data.profile_summary, r"(?:profile|professional|career|executive) summary"),
         ("professional achievement", data.achievements, r"(?:professional )?(?:achievements?|awards?)(?:\s*(?:[/&]|and)\s*(?:awards?|achievements?))?"),
         ("certification", data.certifications, r"(?:professional |technical )?certifications?"),
     ]:
@@ -121,24 +100,9 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
 
     skills = {category: items.copy() for category, items in data.technical_skills.items()}
     recover_skill_lists(skills, source.text)
-    recover_skill_lists(skills, source.pdf_text)
-    skill_text = " ".join((source.text + "\n" + source.pdf_text).replace("**", "").split())
-    evidence = skill_text.casefold()
-    for project in data.projects:
-        if project.environment and normalized(project.environment) in evidence:
-            recover_skill_lists(skills, "Environment: " + project.environment)
     cleaned = CoforgeResumeSchema.clean_skills(skills)
     if repair:
-        grounded = {}
-        for category, items in cleaned.items():
-            for item in items:
-                if value := source_skill(item, skill_text):
-                    grounded.setdefault(category, []).append(value)
-                else:
-                    warning = f"Omitted unverified skill: {item!r}."
-                    if warning not in source.warnings:
-                        source.warnings.append(warning)
-        data.technical_skills = CoforgeResumeSchema.clean_skills(grounded)
+        data.technical_skills = cleaned
     else:
         present = {normalized(v) for items in data.technical_skills.values() for v in items}
         issues.extend(f"Missing technical skill from source: {v!r}." for items in cleaned.values()
@@ -147,24 +111,6 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
     records = overview_records(data.projects, source)
     text_blocks = list(project_blocks(data.projects, source.text))
     pdf_blocks = list(project_blocks(data.projects, source.pdf_text))
-    expected_titles = Counter()
-    for reading in (source.text, source.pdf_text):
-        for pattern in (NUMBERED_PROJECT, PROJECT_LABEL):
-            for_title = (line.replace("**", "").strip("#| ") for line in reading.splitlines())
-            # A pipe after "Project" can introduce adjacent column headings.
-            expected_titles |= Counter(normalized(m[1]) for line in for_title if (m := pattern.match(line))
-                                       and (pattern is NUMBERED_PROJECT or ":" in line[:m.start(1)]))
-    titles = Counter(normalized(p.project_title) for p in data.projects)
-    employment = Counter(employment_periods(source.text or source.pdf_text))
-    if repair:
-        data.employment_history = bool(employment)
-    if employment and not any(p.project_title for p in data.projects):
-        extracted = Counter((p.role.casefold(), display_duration(p.duration)) for p in data.projects)
-        for role, period in employment - extracted:
-            report(f"Match the source employment entry for {role!r}, {period}.")
-    for title, count in expected_titles.items():
-        if titles[title] != count:
-            report(f"Match the {count} source project heading(s) named {title!r}.")
     for i, (project, record, text_block, pdf_block) in enumerate(
             zip(data.projects, records, text_blocks, pdf_blocks), 1):
         block = text_block or pdf_block
@@ -187,25 +133,10 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
                     if field == "project_title":
                         project.descriptive_title = False
                 elif values:
-                    report(f"Project {i} missing source {field}: {sorted(values)!r}.",
-                           retained=additional_details is not None)
+                    issues.append(f"Project {i} missing source {field}: {sorted(values)!r}.")
                     if additional_details is not None:
                         additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
-        named_block = next((b for b in (pdf_block, text_block)
-                            if NUMBERED_PROJECT.match(b) or listed_project(b, project.project_title)
-                            or (source.tables and PROJECT_LABEL.match(b))), "")
-        duties = list(listed_items(named_block or (record.text if record else ""), RESPONSIBILITIES))
-        if repair and named_block and duties:
-            project.responsibilities[:] = duties
-            project.contribution_groups.clear()
-        if not duties and not project.project_title:
-            rows = block.splitlines()
-            for index, row in enumerate(rows):
-                if "|" in row and DATE_RANGE.search(row) and project.role and normalized(project.role) in normalized(row):
-                    body = rows[index + 1:]
-                    if body and all(re.match(r"^[-•*]\s+", entry) for entry in body):
-                        duties = [entry[2:].strip() for entry in body]
-                    break
+        duties = list(listed_items(record.text, RESPONSIBILITIES)) if record else []
         compare_items(f"project {i} responsibility", project.responsibilities,
                       duties or listed_items(block, RESPONSIBILITIES))
 
@@ -215,8 +146,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
         if duties and record not in records and not any(
                 all(normalized(d) in normalized(" ".join(p.responsibilities)) for d in duties)
                 for p in data.projects):
-            report(f"Match source responsibilities to a project: {duties[0]!r}.",
-                   retained=additional_details is not None)
+            issues.append(f"Match source responsibilities to a project: {duties[0]!r}.")
             if additional_details is not None:
                 additional_details.extend(d for d in duties if not any(
                     f" {normalized(d)} " in f" {existing} " for existing in project_duties))
@@ -231,7 +161,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
         counts = Counter()
         for record in reading:
             if record.overview and (native_table or re.search(
-                r"(?im)^#*\s*(?:projects?\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
+                r"(?im)^#*\s*(?:project\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
                 record.text
             )):
                 key = normalized(record.overview)
@@ -242,8 +172,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
     for value, count in required.items():
         missing = count - sum(f" {value} " in f" {description} " for description in descriptions)
         if missing > 0:
-            report(f"Match source overview to a project: {value!r} ({missing} missing).",
-                   retained=additional_details is not None and missing == count and count == 1)
+            issues.append(f"Match source overview to a project: {value!r} ({missing} missing).")
             if additional_details is not None and missing == count:
                 additional_details.append(originals[value])
     if additional_details is not None:
@@ -251,9 +180,4 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
         for detail in additional_details:
             unique.setdefault(normalized(detail), detail)
         additional_details[:] = unique.values()
-    if repair and not issues:
-        if expected_titles and titles == expected_titles:
-            positions = {title: i for i, title in enumerate(expected_titles)}
-            data.projects.sort(key=lambda project: positions[normalized(project.project_title)])
-        data.projects.sort(key=lambda project: project_date_key(project.duration), reverse=True)
     return issues

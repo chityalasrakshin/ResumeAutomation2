@@ -15,6 +15,7 @@ from .coverage import source_coverage
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .flow import corrected_records, mapping_node, publish_pair, review_correction
 from .preparation import prepare_resume
+from .project_metadata import recover_layout_fields
 from .schema import CoforgeResumeSchema
 from .validation import verify
 
@@ -42,20 +43,18 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
 
     def extraction(state):
         path = Path(state["file_path"])
+        source = load_source_with_docling(path)
         if automatic:
-            from .sources import load_source
-
-            source = load_source(path.suffix.lower(), path.read_bytes())
             data, details, warnings = prepare_resume(source, extractor)
             return {"template_id": template_id, "extracted_data": data.model_dump(), "flagged_issues": warnings, "coverage_issues": [],
                     "overviews_checked": True, "additional_details": details}
-        source = load_source_with_docling(path)
         return extract_fields(source)
 
     def extract_fields(source):
         data = CoforgeResumeSchema.model_validate(extractor(source))
         coverage = source_coverage(data, source, repair=True)
-        issues = verify(data, source, coverage, unsupported=coverage)
+        issues = verify(data, source, coverage)
+        recover_layout_fields(data, source)
         return {
             "template_id": template_id,
             "extracted_data": data.model_dump(),
@@ -96,13 +95,15 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
         reviewed = CoforgeResumeSchema.model_validate(
             decision.get("corrected_payload", state["extracted_data"])
         )
-        source = (
-            SourceDocument(state["reviewed_source_text"], [])
-            if state.get("reviewed_source_text")
-            else load_source_with_docling(Path(state["file_path"]))
-        )
-        coverage = source_coverage(reviewed, source)
-        verify(reviewed, source, coverage, unsupported=coverage)
+        coverage = state.get("coverage_issues", [])
+        if "corrected_payload" in decision or "coverage_issues" not in state:
+            source = (
+                SourceDocument(state["reviewed_source_text"], [])
+                if state.get("reviewed_source_text")
+                else load_source_with_docling(Path(state["file_path"]))
+            )
+            coverage = source_coverage(reviewed, source)
+            recover_layout_fields(reviewed, source)
         return {
             "extracted_data": reviewed.model_dump(),
             "validation_passed": not coverage,

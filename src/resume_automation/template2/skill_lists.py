@@ -56,7 +56,7 @@ def skill_items(content, *, coordinated=False):
     if _NARRATIVE.match(content):
         return
     content = re.sub(r"(?<=\))\s+or\s+(?=[A-Z])", ", ", content)
-    for value in split_skills(content):
+    for value in split_skills(content, separators=",;\u2022\n"):
         value = re.sub(r"^and\s+", "", value, flags=re.I).strip().rstrip(".")
         # In a product list, two names may share the final comma-separated cell.
         # A competency such as "Research and Development" is a single entry.
@@ -283,27 +283,3 @@ def organize_skills(skills, source_text):
         group = source_groups.get(name.casefold(), group)
         result.setdefault(group, []).append(name)
     return result
-
-
-def source_skill(skill: str, evidence: str) -> str:
-    """Resolve an extracted skill using literal text or a shared noun in a source list."""
-    def find(pattern):
-        return re.search(r"(?<!\w)" + pattern + r"(?!\w)", evidence, re.I)
-
-    if find(re.escape(skill)):
-        return skill
-    # "Load, performance, and scalability testing" supplies "Load testing".
-    first, _, rest = skill.partition(" ")
-    if rest and re.fullmatch(r"(?:[\w-]+ )?(?:testing|tests|automation)", rest, re.I):
-        separator = r"(?:,\s*(?:and )?| (?:and|or) |/)"
-        if find(re.escape(first) + r"(?:" + separator + r"[\w-]+){1,8} " + re.escape(rest)):
-            return skill
-    # Prefer the author's phrasing for a parenthesized tool or coordinated action.
-    tool = re.fullmatch(r"(.+) \(([^()]+)\)", skill)
-    if tool and (match := find(re.escape(tool[1]) + r" (?:using|with) " + re.escape(tool[2]))):
-        return match[0]
-    if rest and (match := find(re.escape(first) + r" [\w-]+ and " + re.escape(rest))):
-        return match[0]
-    if skill.casefold().endswith(" testing") and (match := find(re.escape(skill[:-8]))):
-        return match[0]
-    return ""

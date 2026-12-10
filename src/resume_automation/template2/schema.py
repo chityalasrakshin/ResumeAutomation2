@@ -3,7 +3,8 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from .education import education_entries, school_qualification
+
+from .education import school_qualification
 
 
 class Contract(BaseModel):
@@ -17,13 +18,6 @@ class ContributionGroup(Contract):
 
 class ProjectBlock(Contract):
     organization_name: str
-    client: str = ""
-    employer: str = ""
-    location: str = ""
-    domain: str = ""
-    environment: str = ""
-    project_type: str = ""
-    contribution_groups: list[ContributionGroup] = Field(default_factory=list)
     project_title: str
     descriptive_title: bool = Field(default=False, description="True when the title is a descriptive caption rather than an explicit project name")
     role: str
@@ -31,10 +25,18 @@ class ProjectBlock(Contract):
     description: str = Field(default="", description="Explicit project overview if present in the source, otherwise empty")
     responsibilities: list[str] = Field(description="Verbatim bullets in source order")
 
+    # The Word layout also accepts these fields from source evidence and saved payloads.
+    client: SkipJsonSchema[str] = ""
+    employer: SkipJsonSchema[str] = ""
+    location: SkipJsonSchema[str] = ""
+    domain: SkipJsonSchema[str] = ""
+    environment: SkipJsonSchema[str] = ""
+    project_type: SkipJsonSchema[str] = ""
+    contribution_groups: SkipJsonSchema[list[ContributionGroup]] = Field(default_factory=list)
+
     @field_validator("project_title")
     @classmethod
     def remove_title_label(cls, value: str) -> str:
-        value = re.sub(r"^project\s*#?\s*\d+\s*[:|–—-]\s*", "", value.strip(), flags=re.I)
         value = re.sub(r"^(?:name of the project|project(?: name| title)?|title)\s*:\s*",
                        "", value.strip(), flags=re.I)
         value = re.sub(r"(?:\s*[,|–—-]?\s*Client(?: Name)?\s*[:|].*)$", "", value, flags=re.I)
@@ -43,14 +45,13 @@ class ProjectBlock(Contract):
 
 class CoforgeResumeSchema(Contract):
     full_name: str
-    # Derived from the source headings during preparation, including for saved jobs.
     employment_history: SkipJsonSchema[bool] = False
     private_names: list[str] = Field(default_factory=list, description="Legacy organization aliases, retained for saved payload compatibility")
     email: str | None = None
     phone: str | None = None
     profile_summary: list[str]
     technical_skills: dict[str, list[str]]
-    education: list[str] = Field(default_factory=list, description="One entry per qualification with its institution, dates and grades from the source")
+    education: list[str] = Field(default_factory=list, description="Candidate degrees, institutions, and graduation years extracted verbatim from source")
     achievements: list[str] = Field(default_factory=list, description="Professional achievements and awards in source order")
     total_experience: str = Field(default="", description="Explicit total professional experience, including its units")
     certifications: list[str] = Field(default_factory=list)
@@ -63,32 +64,28 @@ class CoforgeResumeSchema(Contract):
         def key(value: str) -> str:
             return " ".join(value.casefold().split()).rstrip(".")
 
-        grouped = education_entries(self.education)
-        education = {key(value) for value in (*self.education, *grouped)}
+        education = {key(value) for value in self.education}
         if education:
             self.profile_summary = [item for item in self.profile_summary if key(item) not in education]
             self.certifications = [item for item in self.certifications if key(item) not in education]
-        self.education = [item for item in grouped if not school_qualification(item)]
+        self.education = [item for item in self.education if not school_qualification(item)]
         return self
 
     @field_validator("technical_skills")
     @classmethod
     def clean_skills(cls, categories: dict[str, list[str]]) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
-        names: dict[str, str] = {}
         seen: set[str] = set()
         for category, entries in categories.items():
             for entry in entries:
                 for item in split_skills(entry):
-                    item = item.removesuffix(".").strip()
                     key = item.casefold()
-                    if not key or key in seen or key in SOFT_SKILLS or re.match(
+                    if key in seen or key in SOFT_SKILLS or re.match(
                         r"^(?:experienced in|proficient in|strong knowledge of|responsible for|ability to)\b", key
                     ):
                         continue
                     seen.add(key)
-                    name = names.setdefault(category.strip().casefold(), category.strip())
-                    result.setdefault(name, []).append(item)
+                    result.setdefault(category.strip(), []).append(item)
         return result
 
 
@@ -97,14 +94,14 @@ SOFT_SKILLS = {"communication", "communication skills", "teamwork", "team player
                "interpersonal skills", "time management", "collaboration"}
 
 
-def split_skills(value: str):
+def split_skills(value: str, *, separators=",;\n"):
     depth = start = 0
     for index, char in enumerate(value):
         if char in "([":
             depth += 1
         elif char in ")]":
             depth = max(0, depth - 1)
-        elif not depth and char in ",;•\n":
+        elif not depth and char in separators:
             item = value[start:index].strip(" \u2022\t")
             if item:
                 yield item

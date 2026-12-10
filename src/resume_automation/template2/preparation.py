@@ -1,10 +1,10 @@
-"""Prepare source-backed data for unattended conversion with either Word master."""
+"""Prepare source-backed data for unattended Template 2 conversion."""
 
 import re
 
 from ..studio.uploads import BatchError
 from .coverage import source_coverage
-from .extraction import extract_source
+from .education import education_entries
 from .mapping import (
     AWARDS,
     CERTS,
@@ -21,8 +21,9 @@ from .mapping import (
     title_role,
     valid_name,
 )
-from .overviews import RESPONSIBILITIES
+from .overviews import WORK_ITEMS
 from .presentation import DATE_RANGE
+from .project_metadata import recover_layout_fields
 from .schema import CoforgeResumeSchema, ProjectBlock
 from .section_evidence import (
     dated_role,
@@ -39,6 +40,9 @@ from .validation import verify
 _NAME_FIELD = re.compile(r"^(?:(?:full|consultant|candidate)\s+)?name\s*[:|]\s*([^|]+)", re.I)
 _PRIVATE_SECTION = re.compile(r"personal (?:details|information)|visa details|references?|declaration", re.I)
 _NUMBERED_CLIENT = re.compile(r"^\d+[.)]?\s+client(?: name)?\s*[:–—-]\s*(.+)", re.I)
+_CLIENT_PROJECT = re.compile(
+    r"\b(?:conversion|development|implementation|migration|modernization|rollout|upgrade|testing)\b", re.I
+)
 
 
 def source_line(raw):
@@ -49,8 +53,25 @@ def source_line(raw):
     return mask(line).strip(" \uf0b7•|")
 
 
+def numbered_client_fields(header):
+    fields = re.split(r"(?:\||(?<=\})\s+[Il])\s*modules?\s*[:–—-]\s*", header, maxsplit=1, flags=re.I)
+    client = fields[0].strip("{} ")
+    project_title = domain = ""
+    # A braced client heading can include a slash-separated engagement or industry.
+    if "/" in client and ("}" in fields[0] or " / " in client):
+        name, _, qualifier = client.partition("/")
+        if name.strip() and qualifier.strip():
+            client = name.strip()
+            if _CLIENT_PROJECT.search(qualifier):
+                project_title = qualifier.strip()
+            else:
+                domain = qualifier.strip()
+    return dict(client=client, organization_name=client, project_title=project_title, domain=domain,
+                environment=fields[1].strip() if len(fields) > 1 else "")
+
+
 def source_resume(source):
-    """Read explicit sections, fields and dated role headers for source-only extraction."""
+    """Read explicit sections, fields and dated role headers from the source."""
     resume = CoforgeResumeSchema(full_name="", projects=[], technical_skills={}, certifications=[], profile_summary=[])
     sections = {SUMMARY: resume.profile_summary, AWARDS: resume.achievements,
                 CERTS: resume.certifications, EDUCATION: resume.education}
@@ -98,14 +119,10 @@ def source_resume(source):
         if title_role(line) and _NUMBERED_CLIENT.match(next_line):
             continue  # The client header below owns this role and its module list.
         if client_header := _NUMBERED_CLIENT.match(line):
-            fields = re.split(r"(?:\||(?<=\})\s+[Il])\s*modules?\s*[:–—-]\s*",
-                              client_header[1], maxsplit=1, flags=re.I)
-            client = fields[0].strip("{} ")
             previous = lines[index - 1] if index else ""
             role = title_role(previous) or ""
             employer = previous[len(role):].strip(" |–—-") if role else ""
-            project = engagement(client=client, organization_name=client, role=role, employer=employer,
-                                 environment=fields[1].strip() if len(fields) > 1 else "")
+            project = engagement(role=role, employer=employer, **numbered_client_fields(client_header[1]))
             section, description, in_header = PROJECTS, False, False
             continue
         if project and index and _NUMBERED_CLIENT.match(lines[index - 1]) and DATE_RANGE.fullmatch(line):
@@ -166,7 +183,7 @@ def source_resume(source):
             continue
         metadata = META.match(line)
         overview = re.match(r"^(?:projects?\s+)?(?:description|overview)\s*:\s*(.*)$", line, re.I)
-        duties = re.fullmatch(RESPONSIBILITIES, line.rstrip(" :"), re.I)
+        duties = re.fullmatch(WORK_ITEMS, line.rstrip(" :"), re.I)
         skill_label = section == SKILLS and metadata and metadata[1].casefold() in {
             "domain", "industry", "environment", "technology", "technologies", "technologies & tools"
         }
@@ -218,56 +235,30 @@ def source_resume(source):
                 resume.achievements, skills, resume.projects)):
         raise BatchError("The file contains no identifiable resume content to place in the template.")
     resume.full_name = resume.full_name or "Candidate Profile"
-    return CoforgeResumeSchema.model_validate(resume.model_dump())
+    return resume
 
 
 def prepare_resume(source, extractor):
-    """Check structured extraction and retry substantive discrepancies."""
     if extractor is None:
         return prepare_source_only(source)
 
-    corrections = []
-    verified_skills = {}
-    attempts = 2 if extractor is extract_source else 1
-    for attempt in range(attempts):
-        raw = extractor(source, corrections=corrections) if corrections else extractor(source)
-        resume = CoforgeResumeSchema.model_validate(raw)
-        details = []
-        corrections = []
-        coverage = source_coverage(resume, source, repair=True, additional_details=details, unresolved=corrections)
-        # Coverage discarded unsupported skills. An unrelated project or identity
-        # discrepancy should not discard verified technologies from narrative text.
-        for category, entries in verified_skills.items():
-            resume.technical_skills.setdefault(category, []).extend(entries)
-        resume.technical_skills = CoforgeResumeSchema.clean_skills(resume.technical_skills)
-        verified_skills = resume.technical_skills
-        final_attempt = attempt == attempts - 1
-        warnings = verify(resume, source, coverage, unsupported=corrections, repair_metadata=True,
-                          discard_unverified=final_attempt)
-        projects_have_content = any(
-            project.project_title or project.organization_name or project.client or project.employer
-            or project.role or project.description or project.responsibilities or project.contribution_groups
-            for project in resume.projects
-        )
-        has_content = any((resume.profile_summary, projects_have_content, resume.technical_skills,
-                           resume.certifications, resume.education, resume.achievements, details))
-        if not has_content:
-            if final_attempt:
-                raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
-            corrections.append("No resume sections were extracted.")
-        elif not resume.projects and any(
-            project_heading(line.strip()) or dated_role(line.replace("\t", "|"))
-            for line in (source.text or source.pdf_text).splitlines()
-        ):
-            corrections.append("Extract the engagements shown in the project and dated role headings.")
-        if final_attempt or not corrections:
-            resume.full_name = resume.full_name.strip() or "Candidate Profile"
-            resume.technical_skills = organize_skills(resume.technical_skills, source.text or source.pdf_text)
-            return resume, details, warnings
+    resume = CoforgeResumeSchema.model_validate(extractor(source))
+    details = []
+    coverage = source_coverage(resume, source, repair=True, additional_details=details)
+    if not any((resume.profile_summary, resume.projects, resume.technical_skills, resume.certifications,
+                resume.education, resume.achievements, details)):
+        raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
+    warnings = verify(resume, source, coverage)
+    if not resume.full_name.strip():
+        resume.full_name = "Candidate Profile"
+    recover_layout_fields(resume, source)
+    return resume, details, warnings
 
 
 def prepare_source_only(source):
     resume = source_resume(source)
+    resume.education = education_entries(resume.education)
+    resume = CoforgeResumeSchema.model_validate(resume.model_dump())
     resume.technical_skills = organize_skills(resume.technical_skills, source.text or source.pdf_text)
     details = []
     if any(p.client for p in resume.projects):

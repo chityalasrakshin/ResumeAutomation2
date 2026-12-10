@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from dataclasses import replace
@@ -32,9 +33,12 @@ from resume_automation.template2.mapping import (
     map_resume,
     mask,
 )
+from resume_automation.template2.render import write_document
 from resume_automation.template2.schema import CoforgeResumeSchema
 from resume_automation.template2.source import read_evidence
 from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
+from resume_automation_template1 import extraction as original_extraction
+from resume_automation_template1.studio import conversion as original_conversion
 
 from .test_pipeline import payload, router_json
 
@@ -170,6 +174,63 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(llm.api_key.get_secret_value(), "shared")
         self.assertEqual(llm.fallback_api_key.get_secret_value(), "shared-backup")
 
+    def assert_studio_extraction_matches_template_one(self, suffix, content, gateway):
+        common_projects = original_extraction.schema["$defs"]["ProjectBlock"]["properties"]
+        response = gateway.return_value
+        if not isinstance(response, str):
+            self.fail("Supply a structured gateway response before comparing the templates.")
+
+        original = json.loads(response)
+        original["projects"] = [
+            {field: project[field] for field in common_projects if field in project}
+            for project in original["projects"]
+        ]
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(original_extraction, "call_coforge_ai_studio", return_value=json.dumps(original)) as ai,
+            patch.object(original_extraction, "request_captions", return_value=[]),
+            patch("resume_automation.template2.extraction.request_captions", return_value=[]),
+            patch.object(original_conversion, "populate_coforge_document",
+                         wraps=original_conversion.populate_coforge_document) as original_writer,
+            patch("resume_automation.template2.render.write_document", wraps=write_document) as writer,
+        ):
+            original_document, original_warnings = original_conversion.render_document(
+                suffix, content, Path(tmp) / "original", get_template("template1").master,
+            )
+            document, warnings = render_document(suffix, content, Path(tmp) / "universal", template_id="template2")
+            self.assertTrue(original_document.is_file())
+            self.assertTrue(document.is_file())
+            self.assertEqual(gateway.call_args_list, ai.call_args_list)
+            self.assertEqual(warnings, original_warnings)
+            expected = original_writer.call_args.args[0].model_dump()
+            actual = writer.call_args.args[0].model_dump(exclude={"employment_history"})
+            actual["projects"] = [
+                {field: project[field] for field in common_projects}
+                for project in actual["projects"]
+            ]
+            self.assertEqual(actual, expected)
+            self.assertEqual(writer.call_args.kwargs["additional_details"],
+                             original_writer.call_args.kwargs["additional_details"])
+
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_studio_matches_template_one_across_all_resume_sections(self, gateway):
+        source = (
+            "Test Candidate\ncandidate@example.org\n555-0102\nTotal Experience: 8 years\n"
+            "Profile Summary\n- Builds tools.\n- Maintains services.\n"
+            "Technical Skills\nLanguages: Python, SQL\n"
+            "Certifications\n- Certificate A\n- Certificate B\n"
+            "Education\n- Bachelor of Science\n- High School\n"
+            "Achievements\n- Won the delivery award.\n"
+            "Project: Warehouse Migration\nClient: Org 3\nRole: Engineer\n"
+            "Duration: January 2023 to March 2023\nProject Overview: Reviewed data.\n"
+            "Responsibilities\n- Checked records.\n- Fixed defects."
+        )
+        data = payload()
+        data["projects"] = [dict(data["projects"][0], project_title="Warehouse Migration")]
+        data.update(total_experience=["8 years"], education=["High School"])
+        gateway.return_value = router_json(data)
+        self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
+
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_project_keeps_its_dated_role_header_above_the_title(self, gateway):
         source = (
@@ -201,7 +262,7 @@ class PublicationTests(unittest.TestCase):
             self.assertIn(f"Role: {project['role']}", lines[start:start + 7])
             self.assertIn(project["responsibilities"][0], lines[start:start + 10])
 
-    def test_source_table_restores_two_qualifications_combined_by_gateway(self):
+    def test_studio_uses_template_one_education_recovery_for_table_rows(self):
         doc = Document()
         doc.add_paragraph("Taylor Example")
         doc.add_heading("Academic Qualifications")
@@ -216,13 +277,11 @@ class PublicationTests(unittest.TestCase):
         doc.save(source)
         model = dict(payload(), full_name="Taylor Example", projects=[], email=None, phone=None,
                      certifications=[], technical_skills={}, profile_summary=[], education=[" | ".join(expected)])
-        with TemporaryDirectory() as tmp, patch("resume_automation.template2.extraction.call_coforge_ai_studio",
-                                               return_value=router_json(model)) as gateway:
-            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
-            self.assertEqual([p.text for p in Document(path).paragraphs], ["Education:", *expected])
-            self.assertEqual(gateway.call_count, 1)
+        with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
+                   return_value=router_json(model)) as gateway:
+            self.assert_studio_extraction_matches_template_one(".docx", source.getvalue(), gateway)
 
-    def test_education_keeps_continuations_with_each_qualification(self):
+    def test_source_only_education_keeps_continuations_with_each_qualification(self):
         first = "B.Tech – Electronics & Communication Engineering (ECE): Example College, Ongole"
         second = "Master of Science in Computing"
         rows = [first + " |", "2017–2021 | 8.583 CGPA", second, "Example University",
@@ -234,19 +293,11 @@ class PublicationTests(unittest.TestCase):
         doc.save(source)
         expected = [first + " | 2017–2021 | 8.583 CGPA",
                     second + " | Example University | 2021–2023 | GPA: 3.8/4"]
-        model = dict(payload(), full_name="Taylor Example", projects=[], email=None, phone=None,
-                     certifications=[], technical_skills={}, profile_summary=[], education=rows[:5])
         with TemporaryDirectory() as tmp:
-            for source_only in (True, False):
-                with self.subTest(source_only=source_only), patch(
-                        "resume_automation.template2.extraction.call_coforge_ai_studio",
-                        return_value=router_json(model)) as gateway:
-                    path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2",
-                                              source_only=source_only)
-                    paragraphs = Document(path).paragraphs
-                    self.assertEqual([p.text for p in paragraphs], ["Education:", *expected])
-                    self.assertEqual([p.style.name for p in paragraphs[1:]], ["Coforge Bullet"] * 2)
-                    self.assertEqual(gateway.call_count, int(not source_only))
+            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2", source_only=True)
+            paragraphs = Document(path).paragraphs
+            self.assertEqual([p.text for p in paragraphs], ["Education:", *expected])
+            self.assertEqual([p.style.name for p in paragraphs[1:]], ["Coforge Bullet"] * 2)
 
     def test_numbered_clients_keep_modules_with_their_engagement_and_in_skills(self):
         source = ("Taylor Example\nTechnical Skills\nERP Modules: MM\nProject Experience\n"
@@ -266,6 +317,44 @@ class PublicationTests(unittest.TestCase):
                              ["Client: Second Ltd", "Client: First Ltd"])
             self.assertIn("Environment: SAP S4 Hana MM", paragraphs)
             self.assertIn("Environment: SAP MM, SAP SD", paragraphs)
+
+    def test_source_only_recovers_each_numbered_client_project(self):
+        doc = Document()
+        doc.add_paragraph("Test Candidate")
+        doc.add_heading("Project Experience", level=1)
+        for number, qualifier, period, duty in (
+            (1, "SAP Upgrade Testing", "May 2025 to Aug 2025", "Verified upgrade compatibility."),
+            (2, "Retail and Manufacturing", "Apr 2024 to Nov 2024", "Tested order processing."),
+            (3, "Retail and Manufacturing", "Jun 2021 to Dec 2022", "Reviewed warehouse inventory."),
+        ):
+            doc.add_heading("Test Manager | Example Systems", level=5)
+            doc.add_paragraph(f"#{number} Client – {{Example Client/{qualifier}}} | Module – SAP SD")
+            doc.add_paragraph(period)
+            doc.add_paragraph(duty, style="List Bullet")
+        doc.add_paragraph("Project: Standalone Audit")
+        doc.add_paragraph("Client: Independent Client")
+        doc.add_paragraph("Responsibilities:")
+        doc.add_paragraph("Reviewed warehouse inventory.", style="List Bullet")
+        source = BytesIO()
+        doc.save(source)
+        with TemporaryDirectory() as tmp:
+            word, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2", source_only=True)
+            lines = [p.text for p in Document(word).paragraphs]
+        self.assertEqual(lines.count("Client: Example Client"), 3)
+        self.assertEqual(lines.count("Organization: Example Systems"), 3)
+        self.assertEqual(lines.count("Environment: SAP SD"), 3)
+        self.assertEqual(lines.count("Domain: Retail and Manufacturing"), 2)
+        self.assertIn("Project 1: SAP Upgrade Testing", lines)
+        self.assertIn("Project 4: Standalone Audit", lines)
+        for number, (period, duty) in enumerate((
+            ("May 2025 – Aug 2025", "Verified upgrade compatibility."),
+            ("Apr 2024 – Nov 2024", "Tested order processing."),
+            ("Jun 2021 – Dec 2022", "Reviewed warehouse inventory."),
+        ), 1):
+            start = next(i for i, line in enumerate(lines) if line.startswith(f"Project {number}:"))
+            self.assertIn("Duration: " + period, lines[start:start + 10])
+            self.assertIn(duty, lines[start:start + 10])
+        self.assertEqual(lines.count("Reviewed warehouse inventory."), 2)
 
     def test_skills_from_separate_lists_project_fields_tables_and_prose(self):
         source = ("Taylor Example\nProfile Summary\nAutomated imports using DuckDB and Polars.\n"
@@ -328,7 +417,7 @@ class PublicationTests(unittest.TestCase):
 
         intro = ("Morgan Blake\nTechnical Lead\nBuilds integrations for\nbanking teams. Tests releases.\n"
                  "- Maintains APIs\n- Reviews changes\nSkills\nTools: Jira")
-        resume, _, _ = prepare_resume(load_source(".txt", intro.encode()), None)
+        resume, _, _ = prepare_resume(load_source(".txt", intro.encode(), preserve_layout=True), None)
         self.assertEqual(resume.profile_summary, ["Builds integrations for banking teams.", "Tests releases.",
                                                   "Maintains APIs", "Reviews changes"])
 
@@ -338,13 +427,14 @@ class PublicationTests(unittest.TestCase):
             doc.add_paragraph(line)
         upload = BytesIO()
         doc.save(upload)
-        source = load_source(".docx", upload.getvalue())
-        # A model can return both valid quotes in reverse order. The Word paragraphs establish their order.
+        source = load_source(".docx", upload.getvalue(), preserve_layout=True)
+        # Source-only extraction follows the Word paragraph order.
         extracted = dict(payload(), full_name="Morgan Blake", profile_summary=["Reviews releases", "Builds tools for banking teams"],
                          projects=[], technical_skills={}, email=None, phone=None, certifications=[])
-        for extractor in (None, lambda _: extracted):
-            resume, _, _ = prepare_resume(source, extractor)
-            self.assertEqual(resume.profile_summary, ["Builds tools for banking teams", "Reviews releases"])
+        resume, _, _ = prepare_resume(source, None)
+        self.assertEqual(resume.profile_summary, ["Builds tools for banking teams", "Reviews releases"])
+        resume, _, _ = prepare_resume(source, lambda _: extracted)
+        self.assertEqual(resume.profile_summary, extracted["profile_summary"])
 
     def test_layered_pdf_keeps_identity_profile_and_other_sections_in_reading_order(self):
         # This PDF paints its name and role last, with tracked capitals and a wrapped introduction.
@@ -361,30 +451,25 @@ class PublicationTests(unittest.TestCase):
                     achievements=["Won the delivery award."], education=["Bachelor of Science"])
         wrong = dict(data, full_name="banking teams.", profile_summary=[*summary, "Tools: Jira, SQL"],
                      education=[*certs, "Bachelor of Science"], achievements=["Systems Certificate"])
-        for source_only in (True, False):
-            with self.subTest(source_only=source_only), TemporaryDirectory() as tmp, patch(
-                    "resume_automation.template2.extraction.call_coforge_ai_studio",
-                    side_effect=[router_json(wrong), router_json(data)]) as gateway:
-                path, _ = render_document(".pdf", source, Path(tmp), template_id="template2", source_only=source_only)
-                doc = Document(path)
-                self.assertEqual(doc.core_properties.title.casefold(), "morgan blake")
-                lines = [p.text for p in doc.paragraphs]
-                self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
-                                 ["Professional Summary:", *summary, "CERTIFICATIONS", *certs])
-                for paragraph in doc.paragraphs[1:1 + len(summary)]:
-                    self.assertTrue(paragraph._p.xpath("./w:pPr/w:numPr/w:numId"))
-                self.assertIn("Core Competencies: Case management, Workflow automation", lines)
-                self.assertEqual(lines[lines.index("Professional Experience:"):], [
-                    "Professional Experience:", "Organization: Example Bank", "Role: Associate Consultant",
-                    "Duration: Jan 2023 – Present", "Key Contributions:", "Reviewed the release checklist.",
-                    "Organization: Example Systems", "Role: Developer", "Duration: Jan 2021 – Dec 2022",
-                    "Key Contributions:", "Built the integration.", "KEY ACHIEVEMENTS", "Won the delivery award.",
-                    "Education:", "Bachelor of Science"])
-                if not source_only:
-                    self.assertEqual(gateway.call_count, 2)
-                    self.assertIn("Integrations: Connect-REST", lines)
-                    for field in ("candidate name", "profile_summary", "education", "achievements"):
-                        self.assertIn(field, gateway.call_args.args[0].split("Original resume evidence:")[0])
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".pdf", source, Path(tmp), template_id="template2", source_only=True)
+            doc = Document(path)
+            self.assertEqual(doc.core_properties.title.casefold(), "morgan blake")
+            lines = [p.text for p in doc.paragraphs]
+            self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
+                             ["Professional Summary:", *summary, "CERTIFICATIONS", *certs])
+            for paragraph in doc.paragraphs[1:1 + len(summary)]:
+                self.assertTrue(paragraph._p.xpath("./w:pPr/w:numPr/w:numId"))
+            self.assertIn("Core Competencies: Case management, Workflow automation", lines)
+            self.assertEqual(lines[lines.index("Professional Experience:"):], [
+                "Professional Experience:", "Organization: Example Bank", "Role: Associate Consultant",
+                "Duration: Jan 2023 – Present", "Key Contributions:", "Reviewed the release checklist.",
+                "Organization: Example Systems", "Role: Developer", "Duration: Jan 2021 – Dec 2022",
+                "Key Contributions:", "Built the integration.", "KEY ACHIEVEMENTS", "Won the delivery award.",
+                "Education:", "Bachelor of Science"])
+        with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
+                   return_value=router_json(wrong)) as gateway:
+            self.assert_studio_extraction_matches_template_one(".pdf", source, gateway)
 
     def test_word_section_boundaries_in_gateway_and_source_recovery(self):
         doc = Document()
@@ -430,57 +515,38 @@ class PublicationTests(unittest.TestCase):
         wrong = dict(data, profile_summary=["Technical Lead | Developer", *data["profile_summary"]],
                      certifications=[data["certifications"][0], "Name of the Project: Billing"],
                      projects=[dict(project, organization_name="Duration") for project in project_data])
-        for source_only in (False, True):
-            with self.subTest(source_only=source_only), TemporaryDirectory() as tmp, patch(
-                    "resume_automation.template2.extraction.call_coforge_ai_studio",
-                    side_effect=[router_json(wrong), router_json(data)]) as gateway:
-                path, _ = render_document(".docx", upload.getvalue(), Path(tmp), template_id="template2",
-                                          source_only=source_only)
-                lines = [p.text for p in Document(path).paragraphs]
-                self.assertEqual(gateway.call_count, 0 if source_only else 2)
-                if not source_only:
-                    self.assertIn("Inspect certifications", gateway.call_args.args[0])
-                    self.assertIn("Missing source content in certifications", gateway.call_args.args[0])
-                    self.assertIn("organization_name: 'Duration'", gateway.call_args.args[0])
-                    self.assertIn("Databases: SQL", lines)
-                self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
-                                 ["Professional Summary:", *data["profile_summary"], "CERTIFICATIONS",
-                                  *data["certifications"]])
-                self.assertIn("Requirement Management Tools: Jira, Rally", lines)
-                self.assertEqual(lines[-2:], ["Education:", "Bachelor of Science"])
-                for number, project in enumerate(project_data, 1):
-                    title = project["project_title"]
-                    start = lines.index(f"Project {number}: {title}")
-                    end = next(i for i in range(start + 1, len(lines))
-                               if lines[i].startswith("Project 2:") or lines[i] == "Education:")
-                    block = lines[start:end]
-                    self.assertIn("Organization: ", block)
-                    self.assertIn("Role: " + project["role"], block)
-                    self.assertIn("Environment: SQL", block)
-                    self.assertIn("Project Type: Upgrade", block)
-                    self.assertIn("Project Description: " + title + " overview.", block)
-                    self.assertEqual(block[block.index("Key Contributions:") + 1:],
-                                     ["Built " + title + ".", "Tested " + title + "."])
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".docx", upload.getvalue(), Path(tmp),
+                                      template_id="template2", source_only=True)
+            lines = [p.text for p in Document(path).paragraphs]
+            self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
+                             ["Professional Summary:", *data["profile_summary"], "CERTIFICATIONS",
+                              *data["certifications"]])
+            self.assertIn("Requirement Management Tools: Jira, Rally", lines)
+            self.assertEqual(lines[-2:], ["Education:", "Bachelor of Science"])
+            for number, project in enumerate(project_data, 1):
+                title = project["project_title"]
+                start = lines.index(f"Project {number}: {title}")
+                end = next(i for i in range(start + 1, len(lines))
+                           if lines[i].startswith("Project 2:") or lines[i] == "Education:")
+                block = lines[start:end]
+                self.assertIn("Organization: ", block)
+                self.assertIn("Role: " + project["role"], block)
+                self.assertIn("Environment: SQL", block)
+                self.assertIn("Project Type: Upgrade", block)
+                self.assertIn("Project Description: " + title + " overview.", block)
+                self.assertEqual(block[block.index("Key Contributions:") + 1:],
+                                 ["Built " + title + ".", "Tested " + title + "."])
+        with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
+                   return_value=router_json(wrong)) as gateway:
+            self.assert_studio_extraction_matches_template_one(".docx", upload.getvalue(), gateway)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_corrected_structured_response_is_checked_against_original_evidence(self, gateway):
+    def test_studio_matches_template_one_warning_policy_for_unverified_summary(self, gateway):
         source = b"Test Candidate\nProfessional Summary\nBuilds tools.\n"
         data = dict(payload(), email=None, phone=None, certifications=[], technical_skills={}, projects=[])
-        gateway.side_effect = [router_json(dict(data, profile_summary=["Invented claim."])), router_json(data)]
-        with TemporaryDirectory() as tmp:
-            path, _ = render_document(".txt", source, Path(tmp), template_id="template2")
-            self.assertIn("Builds tools.", [p.text for p in Document(path).paragraphs])
-        self.assertEqual(gateway.call_count, 2)
-        self.assertIn("Inspect profile_summary", gateway.call_args.args[0])
-
-        gateway.reset_mock()
-        gateway.side_effect = [router_json(dict(data, profile_summary=["Invented claim."]))] * 2
-        with TemporaryDirectory() as tmp:
-            path, warnings = render_document(".txt", source, Path(tmp), template_id="template2")
-            self.assertGreater(warnings, 0)
-            self.assertIn("Builds tools.", [p.text for p in Document(path).paragraphs])
-            self.assertNotIn("Invented claim.", [p.text for p in Document(path).paragraphs])
-        self.assertEqual(gateway.call_count, 2)
+        gateway.return_value = router_json(dict(data, profile_summary=["Invented claim."]))
+        self.assert_studio_extraction_matches_template_one(".txt", source, gateway)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_combined_domain_never_blocks_or_contaminates_template_two(self, gateway):
@@ -488,7 +554,7 @@ class PublicationTests(unittest.TestCase):
         duty = "Checked AML/CTF obligations and AUSTRAC/Regulatory requirements."
         composite = "Bank Data Services; Anti Money Laundering (AML); AML/CTF; AUSTRAC/Regulatory"
         source = (f"Test Candidate\nProject 1: Bank Reports\nRole: Analyst\n"
-                  f"Projects Description: {description}\nResponsibilities:\n- {duty}\n"
+                  f"Project Description: {description}\nResponsibilities:\n- {duty}\n"
                   "Project 2: Claims Review\nRole: Engineer\nDomain: Insurance")
         projects = [
             dict(project_title="Bank Reports", organization_name="", role="Analyst", description="",
@@ -508,7 +574,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(gateway.call_count, 1)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_dated_roles_share_the_employer_header_and_keep_separate_duties(self, gateway):
+    def test_studio_matches_template_one_for_dated_roles_and_skills(self, gateway):
         doc = Document()
         for line in ("Taylor Example", "Load, performance, and scalability testing.", "REST and SOAP API testing.",
                      "Functional, system, integration, regression, sanity, and UAT testing.",
@@ -528,29 +594,11 @@ class PublicationTests(unittest.TestCase):
         data = dict(payload(), full_name="Taylor Example", projects=projects, email=None, phone=None,
                     profile_summary=[], certifications=[], technical_skills={
                         "QA": ["Load testing", "system testing", "sanity testing", "REST API testing", "InventedTool"]})
-        with TemporaryDirectory() as tmp:
-            gateway.return_value = router_json(data)
-            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
-            paragraphs = [p.text for p in Document(path).paragraphs]
-            self.assertEqual([p for p in paragraphs if p.startswith("Duration: ")],
-                             ["Duration: Mar 2026 – Sep 2026", "Duration: May 2023 – Feb 2026"])
-            self.assertEqual(paragraphs.count("Organization: Example Company"), 2)
-            self.assertIn("QA: Load testing, system testing, sanity testing, REST API testing", paragraphs)
-            self.assertLess(paragraphs.index("Led quality engineering."),
-                            paragraphs.index("Reviewed automation code with the team."))
-            corrected = router_json(data)
-            projects[0]["responsibilities"] = ["Led quality engineering."]
-            gateway.reset_mock()
-            gateway.side_effect = [router_json(data), corrected]
-            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
-            self.assertEqual(gateway.call_count, 2)
-            paragraphs = [p.text for p in Document(path).paragraphs]
-            self.assertEqual(paragraphs.count("Led quality engineering."), 1)
-            self.assertGreater(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Principal Engineer"))
-            self.assertLess(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Senior Engineer"))
+        gateway.return_value = router_json(data)
+        self.assert_studio_extraction_matches_template_one(".docx", source.getvalue(), gateway)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_project_list_under_role_preserves_titles_without_copying_the_employment_dates(self, gateway):
+    def test_studio_matches_template_one_for_projects_under_a_dated_role(self, gateway):
         source = ("Taylor Example\nEngineer | Provider | Jan 2020 – Dec 2022\n- Client: Shop Ltd\n"
                   "Projects:\n- Billing – Replace the ledger\n- Claims – Migrate old records\n"
                   "Responsibilities:\n- Tested billing and claims.\nAnalyst | Provider | Jan 2019 – Dec 2019\n"
@@ -563,17 +611,10 @@ class PublicationTests(unittest.TestCase):
         gateway.return_value = router_json(dict(payload(), full_name="Taylor Example", projects=projects,
                                                 email=None, phone=None, certifications=[], profile_summary=[],
                                                 technical_skills={}))
-        with TemporaryDirectory() as tmp:
-            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
-            paragraphs = [p.text for p in Document(path).paragraphs]
-        self.assertEqual(paragraphs.count("Duration: "), 3)
-        self.assertIn("Project 2: Claims – Migrate old records", paragraphs)
-        self.assertEqual(paragraphs.count("Analysed retail invoices."), 1)
-        self.assertLess(paragraphs.index("Project 3: Retail – Analyse invoices"),
-                        paragraphs.index("Analysed retail invoices."))
+        self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_client_above_repeated_project_headers_and_year_only_dates(self, gateway):
+    def test_studio_matches_template_one_for_repeated_client_and_year_only_dates(self, gateway):
         source = ("Taylor Example\nExample Bank\nProject: First | Role: Test Lead\nDuration: Year 2019-2020\n"
                   "Project Responsibilities:\n- Built the first suite.\nExample Bank\n"
                   "Project: Second | Role: Test Lead\nDuration: Year 2023- 2026\n"
@@ -584,16 +625,10 @@ class PublicationTests(unittest.TestCase):
         gateway.return_value = router_json(dict(payload(), full_name="Taylor Example", projects=projects,
                                                 email=None, phone=None, certifications=[], profile_summary=[],
                                                 technical_skills={}))
-        with TemporaryDirectory() as tmp:
-            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
-            paragraphs = [p.text for p in Document(path).paragraphs]
-        self.assertEqual(paragraphs.count("Client: Example Bank"), 2)
-        self.assertIn("Project 1: Second", paragraphs)
-        self.assertIn("Duration: Year 2023- 2026", paragraphs)
-        self.assertLess(paragraphs.index("Built the second suite."), paragraphs.index("Built the first suite."))
+        self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_numbered_project_boundaries_dates_and_contributions(self, gateway):
+    def test_studio_matches_template_one_for_numbered_projects(self, gateway):
         from resume_automation.template2.extraction import _repair_pdf_bullet_wraps
 
         raw = ("Taylor Example\nEmployment History\nProvider | Jan 2020 - Present\n"
@@ -613,19 +648,9 @@ class PublicationTests(unittest.TestCase):
                     email=None, phone=None, certifications=[], profile_summary=[])
         gateway.return_value = router_json(data)
         source = _repair_pdf_bullet_wraps(raw)
-        with TemporaryDirectory() as tmp:
-            word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
-            paragraphs = [p.text for p in Document(word).paragraphs]
-        self.assertEqual([p for p in paragraphs if p.startswith("Project ") and p[8:9].isdigit()],
-                         ["Project 1: Newer", "Project 2: Parallel", "Project 3: Older", "Project 4: Undated"])
-        self.assertEqual([p for p in paragraphs if p.startswith("Duration:")],
-                         ["Duration: Mar 2024 – Present"] * 2 + ["Duration: Jan 2021 – Dec 2021", "Duration: "])
-        self.assertEqual(paragraphs.count("Checked current releases."), 1)
-        self.assertEqual(paragraphs.count("Tested older releases."), 1)
-        self.assertEqual(paragraphs.count("Key Contributions:"), 2)
-        self.assertFalse(any("Mentored trainees" in p or p == "Client: Provider" for p in paragraphs))
+        self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
-    def test_studio_omits_unsupported_facts_and_manual_workflow_requests_review(self):
+    def test_studio_warns_and_manual_workflow_requests_review_for_unsupported_facts(self):
         source = "Test Candidate\nProject 1: Migration\nRole: Engineer\nDuration: Jan 2021 - Dec 2021"
         project = dict(project_title="Migration", organization_name="", role="Engineer",
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
@@ -637,15 +662,16 @@ class PublicationTests(unittest.TestCase):
             document, warnings = render_document(".txt", source.encode(), root, template_id="template2")
             paragraphs = [p.text for p in Document(document).paragraphs]
             self.assertIn("Project 1: Migration", paragraphs)
-            self.assertNotIn("Invented achievement.", paragraphs)
+            self.assertIn("Invented achievement.", paragraphs)
             self.assertGreater(warnings, 0)
             path = root / "source.txt"
             path.write_text(source, encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
             self.assertTrue(graph.invoke({"file_path": str(path), "template_id": "template2"}, config)["__interrupt__"])
-            self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
-            self.assertEqual(list(root.glob("**/*.docx")), [document])
+            with patch("resume_automation.template2.preview.optional_preview", return_value=None):
+                approved = graph.invoke(Command(resume={"approved": True}), config)
+            self.assertTrue(Path(approved["output_docx_path"]).is_file())
 
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()
@@ -740,7 +766,7 @@ class PublicationTests(unittest.TestCase):
             ("Coforge Bullet", "Reviewed releases."), ("Coforge Project", "Project 3: Project 1"),
         ])
 
-    def test_recover_work_items_from_separate_source_headings(self):
+    def test_studio_matches_template_one_for_separate_work_item_headings(self):
         data = payload()
         project = data["projects"][0]
         project.update(project_title="Warehouse Migration", responsibilities=["Built the staging tables."])
@@ -750,13 +776,9 @@ class PublicationTests(unittest.TestCase):
                   "Roles & Responsibilities:\n- Built the staging tables.\n"
                   "Project Deliverables:\n- Delivered the release checklist.\n"
                   "Key Contributions:\n- Validated the migration.")
-        with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
-                                                return_value=data):
-            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
-            paragraphs = [p.text for p in Document(path).paragraphs]
-        start = paragraphs.index("Key Contributions:")
-        self.assertEqual(paragraphs[start:], ["Key Contributions:", "Built the staging tables.",
-                                             "Delivered the release checklist.", "Validated the migration."])
+        with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
+                   return_value=router_json(data)) as gateway:
+            self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
     def test_one_through_five_deliver_word_files_even_without_pdf(self):
         with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
@@ -797,13 +819,10 @@ class PublicationTests(unittest.TestCase):
                                 "KEY ACHIEVEMENTS\nWon a prize.", [],
                                 "Testing tools: Playwright, SQL | Tech Stack: Redis\n"
                                 "Key Skills & Tools\nDocker\nInterpersonal Skills\nPublic speaking")
-        result = extract_source(source)
-        skills = [x for values in result["technical_skills"].values() for x in values]
-        self.assertCountEqual(skills, ["Kafka", "Python", "SQL", "AWS (EC2, S3)", "Snowflake",
-                                       "Playwright", "Redis", "Docker"])
-        project = result["projects"][0]
-        self.assertEqual((project["client"], project["employer"], project["location"]),
-                         ("Shop Ltd", "Delivery Ltd", "Pune"))
+        with patch.object(original_extraction, "call_coforge_ai_studio", return_value=router_json(data)):
+            expected = original_extraction.extract_source(
+                original_extraction.SourceDocument(source.text, [], source.pdf_text))
+        self.assertEqual(extract_source(source)["technical_skills"], expected["technical_skills"])
 
     def test_registry_exposes_another_layout_and_worker_progress(self):
         with TemporaryDirectory() as tmp:

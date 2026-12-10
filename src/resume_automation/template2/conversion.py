@@ -6,7 +6,7 @@ from .sources import load_source
 
 
 def render_document(suffix, content, folder, layout, *, source_only=False):
-    source = load_source(suffix, content)
+    source = load_source(suffix, content, preserve_layout=source_only)
     resume, additional_details, warnings = prepare_resume(source, None if source_only else extract_source)
     document = layout.write(
         resume,

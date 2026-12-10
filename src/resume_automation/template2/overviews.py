@@ -2,12 +2,14 @@
 import re
 from dataclasses import dataclass
 
+
 from docx.table import _Cell
 
 from .presentation import DATE_RANGE, display_duration
 
-_OVERVIEW = re.compile(r"^(?:projects?\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
-RESPONSIBILITIES = (
+_OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
+RESPONSIBILITIES = r"(?:(?:my|key|project|primary|main|core)\s+)?(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities"
+WORK_ITEMS = (
     r"(?:(?:my|key|project|primary|main|core)\s+)?"
     r"(?:(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities|duties|contributions?|tasks?|deliverables?)"
 )
@@ -47,7 +49,7 @@ def sections(text: str, responsibilities: frozenset[str] = frozenset()) -> list[
         line = raw.strip().strip("|").strip().replace("**", "").strip()
         content = line.lstrip("#").strip()
         identity = _IDENTITY.match(content)
-        if NUMBERED_PROJECT.match(content) or SECTION_END.fullmatch(content) or re.match(r"^\d+[.)]\s+", content) and any(
+        if re.match(r"^\d+[.)]\s+", content) and any(
             re.match(r"^\s*(?:technolog|& tools\b|tools\b|domain\s*:|project (?:overview|description)\b)",
                      following, re.I) for following in source_lines[index + 1:index + 3]
         ):

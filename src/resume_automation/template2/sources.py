@@ -15,11 +15,17 @@ from PIL import Image
 
 from ..studio.uploads import BatchError, decode_text
 from .config import TEXT_FORMATS, WRITER_FORMATS
-from .extraction import SourceDocument, _repair_pdf_bullet_wraps, join_pdf_pages, pdf_page_text
+from .extraction import (
+    SourceDocument,
+    _repair_pdf_bullet_wraps,
+    join_pdf_pages,
+    pdf_page_text,
+    repair_native_pdf_bullet_wraps,
+)
 from .mapping import EDUCATION, SUMMARY
 from .ocr import MAX_PIXELS, ocr
 from .office import writer_export
-from .overviews import RESPONSIBILITIES, word_sections
+from .overviews import WORK_ITEMS, word_sections
 from .section_evidence import field_pairs, include_profile_introduction, section_heading
 
 MAX_PAGES = 60
@@ -29,11 +35,11 @@ MAX_CHARS = 120_000
 def word_table_lines(table):
     section = ""
     for row in table.rows:
-        cells = ["\n".join(word_lines(_Cell(cell, table))).strip() for cell in row._tr.tc_lst]
+        cells = ["\n".join(word_lines(_Cell(cell, table), preserve_layout=True)).strip() for cell in row._tr.tc_lst]
         if len(cells) == 1:
             section = section_heading(cells[0].split("\n", 1)[0].rstrip(":"))
         label = cells[0].rstrip(" :") if cells else ""
-        if len(cells) == 2 and re.fullmatch(RESPONSIBILITIES, label, re.I):
+        if len(cells) == 2 and re.fullmatch(WORK_ITEMS, label, re.I):
             yield label + ":"
             for line in cells[1].splitlines():
                 if line.strip():
@@ -47,27 +53,34 @@ def word_table_lines(table):
             yield " | ".join(cells)
 
 
-def word_lines(container):
+def word_lines(container, *, preserve_layout=False):
     section = ""
     for block in container.iter_inner_content():
         if isinstance(block, Paragraph):
             text = block.text
-            heading = section_heading(text.partition(":")[0].strip())
-            if heading:
-                section = heading
-            elif section == SUMMARY or (not section and not isinstance(container, _Cell)):
-                # A Word paragraph is a source boundary. A line break within it is a wrap.
-                yield ""
+            if preserve_layout:
+                heading = section_heading(text.partition(":")[0].strip())
+                if heading:
+                    section = heading
+                elif section == SUMMARY or (not section and not isinstance(container, _Cell)):
+                    # A Word paragraph is a source boundary. A line break within it is a wrap.
+                    yield ""
             if text and (block._p.xpath("./w:pPr/w:numPr") or block.style.name.startswith("List Bullet")):
                 text = "- " + text
             yield text
         elif isinstance(block, Table):
-            yield from word_table_lines(block)
+            if preserve_layout:
+                yield from word_table_lines(block)
+            else:
+                for row in block.rows:
+                    yield " | ".join(
+                        "\n".join(word_lines(_Cell(cell, block), preserve_layout=False)) for cell in row._tr.tc_lst
+                    )
 
 
-def read_word(content, capture=None):
+def read_word(content, capture=None, *, preserve_layout=False):
     doc = Document(BytesIO(content))
-    lines = list(word_lines(doc))
+    lines = list(word_lines(doc, preserve_layout=preserve_layout))
     if len(" ".join(lines).strip()) < 32:
         images = doc.element.body.xpath(".//a:blip/@r:embed")
         if len(images) > MAX_PAGES:
@@ -87,7 +100,7 @@ def read_word(content, capture=None):
     return SourceDocument("\n".join([*dict.fromkeys(extra), *lines]), warnings, tables=word_sections(doc))
 
 
-def read_pdf(content, capture=None):
+def read_pdf(content, capture=None, *, preserve_layout=False):
     pages = []
     scanned = False
     with pdfium.PdfDocument(content) as document:
@@ -111,13 +124,17 @@ def read_pdf(content, capture=None):
                     finally:
                         bitmap.close()
                     scanned = True
-                pages.append(_repair_pdf_bullet_wraps(text) if use_ocr else pdf_page_text(page, len(pages) + 1, text))
+                if preserve_layout:
+                    pages.append(_repair_pdf_bullet_wraps(text) if use_ocr
+                                 else pdf_page_text(page, len(pages) + 1, text))
+                else:
+                    pages.append(text)
                 if capture:
                     capture(page, len(pages), text, use_ocr)
             finally:
                 page.close()
     return SourceDocument(
-        join_pdf_pages(pages),
+        join_pdf_pages(pages) if preserve_layout else repair_native_pdf_bullet_wraps("\n\n".join(pages)),
         ["Review text recognized from scans."] if scanned else [],
     )
 
@@ -131,17 +148,17 @@ def has_large_image(page, area):
     return False
 
 
-def load_source(suffix, content, *, capture_pdf=None, capture_word=None):
+def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False):
     try:
         if suffix == ".docx":
-            source = read_word(content, capture_word)
+            source = read_word(content, capture_word, preserve_layout=preserve_layout)
         elif suffix in WRITER_FORMATS:
             with TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 original = folder / ("resume" + suffix)
                 original.write_bytes(content)
                 normalized = writer_export(original, folder, "docx:Office Open XML Text")
-                source = read_word(normalized.read_bytes(), capture_word)
+                source = read_word(normalized.read_bytes(), capture_word, preserve_layout=preserve_layout)
         elif suffix in TEXT_FORMATS:
             text = decode_text(content)
             if suffix in {".html", ".htm"}:
@@ -153,7 +170,7 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None):
                 text = root.text_content()
             source = SourceDocument(text, [])
         elif suffix == ".pdf":
-            source = read_pdf(content, capture_pdf)
+            source = read_pdf(content, capture_pdf, preserve_layout=preserve_layout)
         else:
             with Image.open(BytesIO(content)) as image:
                 frame_count = getattr(image, "n_frames", 1)
@@ -172,5 +189,6 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None):
         raise BatchError("No readable text was found. Supply a searchable PDF, DOCX or clearer scan.")
     if len(source.text) > MAX_CHARS:
         raise BatchError("The resume exceeds the supported text length.")
-    source.text = include_profile_introduction(source.text)
+    if preserve_layout:
+        source.text = include_profile_introduction(source.text)
     return source

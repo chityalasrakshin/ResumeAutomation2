@@ -23,28 +23,21 @@ Correct only unambiguous text-extraction errors such as missing spaces, broken w
 character mistakes. Preserve names, employers, clients, brands, certifications, acronyms and technical terms;
 do not paraphrase, omit, add facts or make uncertain corrections.
 Copy names, contacts, summary sentences, certifications, education entries and responsibility bullets in source order.
-Copy every profile statement from the summary or career objective, including introductory profile prose.
-Return one entry per source bullet or complete sentence in reading order, joining visual line wraps.
-Exclude identity and contact headers, standalone skill lists, heading labels and list markers.
-Keep abbreviations such as Sr. with the role they qualify. Return an empty list if no profile text is supplied.
-End certifications at the next section or named project, including "Name of the Project".
+Exclude heading labels from summary bullets and keep abbreviations such as Sr. with the role they qualify.
 Place undergraduate and postgraduate qualifications (including BCA and MCA), institutions and years
-in education. Return one entry per qualification, keeping its institution, location, dates and grade
-together even when they wrap across lines or table cells. Exclude school-level qualifications throughout. Copy professional achievements and awards
+in education. Exclude school-level qualifications throughout. Copy professional achievements and awards
 verbatim into achievements. Extract an explicitly stated total experience into total_experience.
 Keep email and mobile details exclusively in the contact fields. Merge Technical Skills,
 Key Skills, Core Competencies, Professional Skills, Tools & Technologies, Methodologies, Areas of Expertise,
-Primary Skills, Methods and Tools, and project environments into technical_skills. Read the entire resume,
-including summaries, job duties, education, sidebars and table cells. Identify named technologies and
-technical methods in prose even without a skills heading. Merge split lists and differently named
-categories. Preserve project-specific environments in their projects as well. Use industry-standard
+Primary Skills, Methods and Tools, and project environments into technical_skills. Use industry-standard
 categories such as Programming Languages, Databases, Cloud & DevOps and Methodologies & Frameworks.
 Keep individual tools, skills and methodologies only, deduplicated across categories. Exclude soft skills,
 boilerplate and narrative sentences. Preserve product qualifications such as AWS (EC2, S3).
 For each engagement copy only an explicit project overview, description or identifiable summary paragraph
 into description. If absent or unclear return "". Never borrow responsibilities, methods or tool stacks.
 Copy an explicitly named project title or explicit project heading verbatim and set descriptive_title false.
-If no project name is supplied, leave the title empty. Exclude project numbering from titles.
+Otherwise generate a concise 3 to 6-word Title Case noun phrase based only on that engagement's domain
+and responsibilities, and set descriptive_title true. Never substitute employers, roles or lists of tools.
 Use the named client over the employer for organization_name. Preserve actual client and organization names and domain terms exactly as written
 throughout, including role text. Never substitute generic labels. Return an empty private_names list.
 Check inline labels, table cells and side-column dates. The PDF text layer is another reading of the same
@@ -52,8 +45,8 @@ resume. Emit each engagement once. When Roles & Responsibilities and a numbered 
 the same work, build the project list from the numbered projects. Attach the corresponding responsibilities
 using the named client, product, domain and role as evidence. A role heading above a list of duties is not
 a second project. For the role field use the job title without the experience label or location.
-Keep each client project separate. Copy only dates attributable to the individual project.
-Leave duration empty when only employment dates are supplied.
+Keep each client project separate. When several client projects are listed under one dated
+employment or role, give each its shared period unless the project has its own dates.
 Keep current end dates as Present, including after full calendar dates. Sort newest first when dates permit,
 otherwise retain source order. Use null for absent contacts and empty strings or lists for other missing fields.
 An absent optional project overview, education, achievements or total experience is expected. Report other gaps and confidence from 0 to 1.
@@ -61,16 +54,7 @@ Output a bare JSON object, without Markdown fences or commentary. Include exactl
 full_name, private_names, email, phone, profile_summary, technical_skills, certifications, education, achievements, total_experience,
 projects, missing_sections, confidence_score. Return technical_skills as a list of {category, items}
 records. Each project has organization_name, project_title, descriptive_title, role, duration, description,
-responsibilities, client, employer, location, domain, environment, project_type, contribution_groups.
-Copy an explicitly labeled project type and keep its technologies in environment.
-Copy client and employer separately only when attributable to the engagement. Copy the stated project
-location, business domain and environment verbatim. Copy domain from one explicit statement for
-that project. Never assemble a domain from keywords scattered through its duties or description.
-Keep those sentences in their original fields. Use empty strings for absent metadata.
-For each project, collect all work described in duties, responsibilities, tasks, deliverables,
-contributions and other work subsections into responsibilities. Copy the actual work items in source
-order, once each, omitting heading labels. Return an empty contribution_groups array.
-Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
+responsibilities. Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
 responsibilities, items and missing_sections."""
 
 

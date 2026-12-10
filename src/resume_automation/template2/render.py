@@ -11,7 +11,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 from .mapping import MARK, mask
-from .overviews import RESPONSIBILITIES
+from .overviews import WORK_ITEMS
 from .presentation import display_duration, display_resume, project_date_key
 from .summary import summary_items
 
@@ -29,7 +29,7 @@ def project_contributions(project):
     for value in chain(project.responsibilities, *(group.items for group in groups)):
         text = MARK.sub("", mask(value))
         label, colon, remainder = text.partition(":")
-        if label.casefold().strip() in headings or re.fullmatch(RESPONSIBILITIES, label.strip(), re.I):
+        if label.casefold().strip() in headings or re.fullmatch(WORK_ITEMS, label.strip(), re.I):
             text = remainder.strip() if colon else ""
         key = text.casefold().rstrip(".")
         if key and key not in seen:
