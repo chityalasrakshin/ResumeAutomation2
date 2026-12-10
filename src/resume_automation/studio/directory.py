@@ -3,6 +3,7 @@
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -29,6 +30,36 @@ def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
         optional_preview(document, folder)
 
 
+def _run_slot(item, *, root, template, template_id, timeout):
+    slot, path = item
+    command = [sys.executable, "-m", "resume_automation.studio.directory",
+               str(path), str(slot), str(root), str(template), template_id]
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        reason = "Exceeded the time limit."
+    except OSError:
+        reason = "Could not start conversion."
+    else:
+        detail = result.stdout.decode("utf-8", errors="replace").strip().splitlines()
+        reason = detail[-1] if detail else "The conversion worker stopped."
+        if result.returncode == 2:  # The worker reported a conversion error.
+            return None, f"Resume {slot} ({path.name}): {reason}"
+
+    if document := published_document(root / str(slot)):
+        return document, None
+    return None, f"Resume {slot} ({path.name}): {reason}"
+
+
+def _publish_slot(document, documents, slot, used):
+    target = documents / batch_member_name(slot, document.name, used)
+    target.parent.mkdir(exist_ok=True)
+    document.rename(target)
+    preview = document.with_suffix(".pdf")
+    if preview.is_file():
+        preview.rename(target.with_suffix(".pdf"))
+
+
 def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMPLATE_ID):
     template_id = canonical_id(template_id)
     if template_id == DEFAULT_TEMPLATE_ID:
@@ -44,38 +75,15 @@ def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMP
         root = Path(scratch)
         documents = root / "documents"
         documents.mkdir()
-        timeout = Settings.load().timeout
-
-        def run(item):
-            slot, path = item
-            command = [sys.executable, "-m", "resume_automation.studio.directory",
-                       str(path), str(slot), str(root), str(template), template_id]
-            try:
-                result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
-            except subprocess.TimeoutExpired:
-                reason = "Exceeded the time limit."
-            except OSError:
-                reason = "Could not start conversion."
-            else:
-                detail = result.stdout.decode("utf-8", errors="replace").strip().splitlines()
-                reason = detail[-1] if detail else "The conversion worker stopped."
-                if result.returncode == 2:  # The worker reported a conversion error.
-                    return None, f"Resume {slot} ({path.name}): {reason}"
-            if document := published_document(root / str(slot)):
-                return document, None
-            return None, f"Resume {slot} ({path.name}): {reason}"
-
+        run = partial(_run_slot, root=root, template=template, template_id=template_id,
+                      timeout=Settings.load().timeout)
         used = set()
         with ThreadPoolExecutor(max_workers=min(workers, len(files))) as pool:
             for slot, (document, error) in enumerate(pool.map(run, enumerate(files, 1)), 1):
                 if error:
                     print(error, file=sys.stderr)
                     continue
-                target = documents / batch_member_name(slot, document.name, used)
-                target.parent.mkdir(exist_ok=True)
-                document.rename(target)
-                if document.with_suffix(".pdf").is_file():
-                    document.with_suffix(".pdf").rename(target.with_suffix(".pdf"))
+                _publish_slot(document, documents, slot, used)
         if not any(documents.iterdir()):
             raise BatchError("No resumes were converted.")
         destination = output / f"batch-{uuid4().hex}"

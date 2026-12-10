@@ -2,7 +2,6 @@
 
 import re
 
-
 _MARKER = re.compile(
     r"[•●▪◦⁃✔➢⮚»\uf076\uf0a7\uf0b7]|(?:^|(?<=\s))·(?=\S)|\n[ \t]*\n|"
     r"^[ \t]*(?:[-*o–—]|\(?\d+[.)])(?=\s|$)", re.M

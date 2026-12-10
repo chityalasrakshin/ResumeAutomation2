@@ -80,7 +80,7 @@ def run_slot(store, batch, lease, slot, folder):
     )
     try:
         child.wait(timeout=store.settings.timeout)
-        if slot not in store.pending(batch):
+        if not store.is_pending(batch, slot):
             return
         message = "The conversion worker stopped unexpectedly. Retry this file."
     except subprocess.TimeoutExpired:
@@ -96,7 +96,7 @@ def run_slot(store, batch, lease, slot, folder):
 
     # The renderer atomically publishes this path only after checking the Word cells.
     # A timeout or native crash during preview rendering can still leave a usable DOCX.
-    if slot not in store.pending(batch):
+    if not store.is_pending(batch, slot):
         return
     if document := published_document(folder / str(slot)):
         pdf = document.with_suffix(".pdf")

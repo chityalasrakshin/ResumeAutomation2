@@ -3,8 +3,7 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-
-from .education import school_qualification
+from .evidence.education import school_qualification
 
 
 class Contract(BaseModel):

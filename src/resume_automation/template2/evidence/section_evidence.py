@@ -2,8 +2,7 @@
 
 import re
 
-from .education import education_entries
-from .mapping import (
+from ..mapping import (
     ALIASES,
     AWARDS,
     CERTS,
@@ -16,8 +15,9 @@ from .mapping import (
     SUMMARY,
     title_role,
 )
+from ..presentation import DATE_RANGE, display_duration
+from .education import education_entries
 from .overviews import NUMBERED_PROJECT, PROJECT_LABEL
-from .presentation import DATE_RANGE, display_duration
 from .skill_lists import is_skill_heading
 from .summary import summary_items
 

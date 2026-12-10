@@ -12,10 +12,10 @@ from langgraph.types import interrupt
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from .coverage import source_coverage
+from .evidence.project_metadata import recover_layout_fields
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .flow import corrected_records, mapping_node, publish_pair, review_correction
 from .preparation import prepare_extracted, prepare_resume
-from .project_metadata import recover_layout_fields
 from .schema import CoforgeResumeSchema
 
 
@@ -34,6 +34,28 @@ class OrchestrationState(TypedDict, total=False):
     additional_details: list[str]
 
 
+def _review_extracted_fields(state, decision):
+    reviewed = CoforgeResumeSchema.model_validate(
+        decision.get("corrected_payload", state["extracted_data"])
+    )
+    coverage = state.get("coverage_issues", [])
+    if "corrected_payload" in decision or "coverage_issues" not in state:
+        # Corrections need a fresh coverage check. Older checkpoints may also lack one.
+        source = (
+            SourceDocument(state["reviewed_source_text"], [])
+            if state.get("reviewed_source_text")
+            else load_source_with_docling(Path(state["file_path"]))
+        )
+        coverage = source_coverage(reviewed, source)
+        recover_layout_fields(reviewed, source)
+    return {
+        "extracted_data": reviewed.model_dump(),
+        "validation_passed": not coverage,
+        "coverage_issues": coverage,
+        "flagged_issues": coverage or state["flagged_issues"],
+    }
+
+
 def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extractor=extract_source, automatic=False):
     template_id = canonical_id(template_id)
     if template_id == DEFAULT_TEMPLATE_ID:
@@ -45,8 +67,14 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
         source = load_source_with_docling(path)
         if automatic:
             data, details, warnings = prepare_resume(source, extractor)
-            return {"template_id": template_id, "extracted_data": data.model_dump(), "flagged_issues": warnings, "coverage_issues": [],
-                    "overviews_checked": True, "additional_details": details}
+            return {
+                "template_id": template_id,
+                "extracted_data": data.model_dump(),
+                "flagged_issues": warnings,
+                "coverage_issues": [],
+                "overviews_checked": True,
+                "additional_details": details,
+            }
         return extract_fields(source)
 
     def extract_fields(source):
@@ -88,24 +116,7 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
                 "reviewed_source_text": source.text,
                 "validation_passed": not fields["flagged_issues"],
             }
-        reviewed = CoforgeResumeSchema.model_validate(
-            decision.get("corrected_payload", state["extracted_data"])
-        )
-        coverage = state.get("coverage_issues", [])
-        if "corrected_payload" in decision or "coverage_issues" not in state:
-            source = (
-                SourceDocument(state["reviewed_source_text"], [])
-                if state.get("reviewed_source_text")
-                else load_source_with_docling(Path(state["file_path"]))
-            )
-            coverage = source_coverage(reviewed, source)
-            recover_layout_fields(reviewed, source)
-        return {
-            "extracted_data": reviewed.model_dump(),
-            "validation_passed": not coverage,
-            "coverage_issues": coverage,
-            "flagged_issues": coverage or state["flagged_issues"],
-        }
+        return _review_extracted_fields(state, decision)
 
     def generate(state, config):
         if state.get("coverage_issues"):
@@ -132,14 +143,14 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
     def next_after_validation(state):
         return "generate" if state["validation_passed"] else "review"
 
+    def map_evidence(state):
+        return {"template_id": template_id, **mapping_node({**state, "template_id": template_id})}
+
     graph = StateGraph(OrchestrationState)
     graph.add_node("extract", extraction)
     graph.add_node("verify", verification)
     graph.add_node("review", review)
     graph.add_node("generate", generate)
-    def map_evidence(state):
-        return {"template_id": template_id, **mapping_node({**state, "template_id": template_id})}
-
     graph.add_node("map_template2", map_evidence)
     graph.add_conditional_edges(START, first_node, ["map_template2", "extract"])
     graph.add_edge("map_template2", "verify")

@@ -14,7 +14,21 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from pydantic import ValidationError
 
-from .education import starts_qualification
+from resume_automation_template1.extraction import _is_missing_huggingface_model
+
+from .evidence.education import starts_qualification
+from .evidence.overviews import (
+    NUMBERED_PROJECT,
+    SECTION_END,
+    WORK_ITEMS,
+    Section,
+    match_sections,
+    sections,
+    word_sections,
+)
+from .evidence.project_metadata import project_blocks as project_blocks
+from .evidence.section_evidence import repair_heading, section_heading
+from .evidence.skill_lists import is_skill_heading
 
 # Older integrations import the gateway and evidence helpers from this module.
 from .gateway import (  # noqa: F401
@@ -29,19 +43,8 @@ from .gateway import (  # noqa: F401
     request_captions,
 )
 from .mapping import EDUCATION
-from .overviews import (
-    NUMBERED_PROJECT,
-    SECTION_END,
-    WORK_ITEMS,
-    Section,
-    match_sections,
-    sections,
-    word_sections,
-)
 from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, ProjectBlock, SkillCategory, split_skills
-from .section_evidence import repair_heading, section_heading
-from .skill_lists import is_skill_heading
 from .source import column_cut, page_order, positioned_lines
 
 SYSTEM = EXTRACTION_INSTRUCTIONS
@@ -240,20 +243,6 @@ def pdf_page_text(page, number, native=None):
     return "\n".join(lines)
 
 
-def _is_missing_huggingface_model(error: Exception) -> bool:
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if (
-            type(current).__module__ == "huggingface_hub.errors"
-            and type(current).__name__ == "LocalEntryNotFoundError"
-        ):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
 def join_pdf_pages(pages: list[str]) -> str:
     """Drop repeated running headers and footers between pages before joining bullet text."""
     rows = [page.strip().splitlines() for page in pages]
@@ -438,36 +427,6 @@ def repair_titles(resume: CoforgeResumeSchema, source: SourceDocument) -> None:
                 continue
             project.project_title = title.strip()
             project.descriptive_title = True
-
-
-def project_blocks(projects, text):
-    """Locate engagements independently in each reading, even when output is reordered."""
-    lines = [line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()]
-    starts = []
-    for project in projects:
-        hits = []
-        for anchor in (project.organization_name, project.project_title):
-            if not anchor.strip():
-                continue
-            pattern = re.compile(r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", re.I)
-            matches = [i for i, line in enumerate(lines) if pattern.search(line)]
-            if len(matches) == 1:
-                hits.extend(matches)
-        start = min(hits) if hits else None
-        if start and project.role and lines[start - 1].casefold().startswith(project.role.casefold()):
-            start -= 1
-        starts.append(start)
-    for start in starts:
-        if start is None or starts.count(start) > 1:
-            yield ""
-            continue
-        end = min((n for n in starts if n is not None and n > start), default=len(lines))
-        block = []
-        for line in lines[start:end]:
-            if re.fullmatch(r"education(?:al qualifications?)?|certifications?|employment history", line, re.I):
-                break
-            block.append(line)
-        yield "\n".join(block)
 
 
 _SKILL_SECTION = re.compile(

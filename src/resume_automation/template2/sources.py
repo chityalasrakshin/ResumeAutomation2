@@ -13,8 +13,12 @@ from docx.text.paragraph import Paragraph
 from lxml import etree, html
 from PIL import Image
 
+from resume_automation_template1.studio.sources import has_large_image
+
 from ..studio.uploads import BatchError, decode_text
 from .config import TEXT_FORMATS, WRITER_FORMATS
+from .evidence.overviews import WORK_ITEMS, word_sections
+from .evidence.section_evidence import field_pairs, include_profile_introduction, section_heading
 from .extraction import (
     SourceDocument,
     _repair_pdf_bullet_wraps,
@@ -25,8 +29,6 @@ from .extraction import (
 from .mapping import EDUCATION, SUMMARY
 from .ocr import MAX_PIXELS, ocr
 from .office import writer_export
-from .overviews import WORK_ITEMS, word_sections
-from .section_evidence import field_pairs, include_profile_introduction, section_heading
 
 MAX_PAGES = 60
 MAX_CHARS = 120_000
@@ -142,15 +144,6 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
         join_pdf_pages(pages) if preserve_layout else repair_native_pdf_bullet_wraps("\n\n".join(pages)),
         ["Review text recognized from scans."] if scanned else [],
     )
-
-
-def has_large_image(page, area):
-    # Scanned pages can contain a searchable running header or footer.
-    for image in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
-        left, bottom, right, top = image.get_bounds()
-        if abs((right - left) * (top - bottom)) > area * 0.60:
-            return True
-    return False
 
 
 def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False):

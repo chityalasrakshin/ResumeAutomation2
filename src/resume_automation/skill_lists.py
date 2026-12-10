@@ -2,6 +2,6 @@
 
 import sys
 
-from .template2 import skill_lists
+from .template2.evidence import skill_lists
 
 sys.modules[__name__] = skill_lists

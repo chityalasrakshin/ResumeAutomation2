@@ -10,11 +10,10 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
+from .evidence.overviews import WORK_ITEMS
+from .evidence.summary import summary_items
 from .mapping import MARK, mask
-from .overviews import WORK_ITEMS
 from .presentation import display_duration, display_resume, project_date_key
-from .summary import summary_items
-
 
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 

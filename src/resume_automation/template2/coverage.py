@@ -3,17 +3,11 @@
 import re
 from collections import Counter
 
+from resume_automation_template1.coverage import compact, normalized
+
+from .evidence.overviews import RESPONSIBILITIES, sections
 from .extraction import overview_records, project_blocks, recover_skill_lists
-from .overviews import RESPONSIBILITIES, sections
 from .schema import CoforgeResumeSchema, school_qualification
-
-
-def normalized(value):
-    return " ".join(value.replace("**", "").split()).casefold()
-
-
-def compact(value: str) -> str:
-    return "".join(char for char in normalized(value) if char.isalnum())
 
 
 def regroup_wrapped_items(items: list[str], expected: list[str]) -> list[str]:
@@ -68,13 +62,17 @@ def listed_items(text, heading):
 def source_coverage(data, source, *, repair=False, additional_details=None, confirmed_projects=frozenset()):
     """Repair attributable omissions and optionally retain unassigned evidence for Studio."""
     issues = []
+
     def compare_items(label, items, expected):
         expected = list(expected)
+        if not expected:
+            return
         if repair:
             items[:] = regroup_wrapped_items(items, expected)
         combined = " ".join(items)
+        normalized_items, compact_items = normalized(combined), compact(combined)
         for index, value in enumerate(expected):
-            if normalized(value) in normalized(combined) or compact(value) in compact(combined):
+            if normalized(value) in normalized_items or compact(value) in compact_items:
                 continue
             if repair:
                 # Insert before the next retained source bullet, preserving the
@@ -83,6 +81,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None, conf
                 position = next((i for i, v in enumerate(items) if normalized(v) in later), len(items))
                 items.insert(position, value)
                 combined = " ".join(items)
+                normalized_items, compact_items = normalized(combined), compact(combined)
             else:
                 issues.append(f"Missing {label} from source: {value!r}.")
 

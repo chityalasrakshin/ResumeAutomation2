@@ -2,10 +2,9 @@
 import re
 from dataclasses import dataclass
 
-
 from docx.table import _Cell
 
-from .presentation import DATE_RANGE, display_duration
+from ..presentation import DATE_RANGE, display_duration
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
 RESPONSIBILITIES = r"(?:(?:my|key|project|primary|main|core)\s+)?(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities"
@@ -30,7 +29,8 @@ _NEXT_FIELD = re.compile(
     r"page\s+\d+\s+of\s+\d+|[-*•●▪]\s*|\d+[.)]\s)", re.I)
 
 
-def _key(value):
+def word_key(value: str) -> str:
+    """Normalize evidence to case-folded words for whole-word comparisons."""
     return " ".join(re.findall(r"[^\W_]+", value.casefold()))
 
 
@@ -132,23 +132,23 @@ def word_sections(document) -> tuple[Section, ...]:
 def match_sections(projects, records):
     """Accept only a unique strongest engagement in both directions."""
     def score(project, record):
-        body = " " + _key(record.text) + " "
+        body = " " + word_key(record.text) + " "
         heading = []
         for line in record.text.splitlines():
             if _OVERVIEW.match(line.lstrip("# ")):
                 break
             heading.append(line)
-        header = " " + _key(" ".join(heading)) + " "
+        header = " " + word_key(" ".join(heading)) + " "
 
         def contains(value, evidence=body):
-            key = _key(value)
+            key = word_key(value)
             return bool(key and " " + key + " " in evidence)
 
         org = contains(project.organization_name, header)
         title = not project.descriptive_title and contains(project.project_title, header)
         duties = sum(contains(b) for b in project.responsibilities if len(b.split()) >= 4)
         overview = bool(record.overview and project.description
-                        and _key(record.overview) == _key(project.description))
+                        and word_key(record.overview) == word_key(project.description))
         if not (org or title or duties or overview):
             return 0
         dates = re.findall(r"(?:duration|period|dates)\s*[:|]\s*([^|\n]+)", record.text, re.I)
@@ -159,13 +159,24 @@ def match_sections(projects, records):
         return (16 * int(overview) + 8 * int(title) + 6 * int(org) + 5 * int(date)
                 + 4 * min(duties, 3) + int(contains(project.role)))
 
-    scores = [[score(project, record) for record in records] for project in projects]
-    for row in scores:
+    column_best = [0] * len(records)
+    column_unique = [False] * len(records)
+    matches = []
+    for project in projects:
+        row = [score(project, record) for record in records]
         best = max(row, default=0)
-        if best and row.count(best) == 1:
-            index = row.index(best)
-            column = [other[index] for other in scores]
-            if max(column) == best and column.count(best) == 1:
+        matches.append((row.index(best), best) if best and row.count(best) == 1 else None)
+        for index, value in enumerate(row):
+            if value > column_best[index]:
+                column_best[index] = value
+                column_unique[index] = True
+            elif value == column_best[index]:
+                column_unique[index] = False
+
+    for match in matches:
+        if match is not None:
+            index, best = match
+            if column_best[index] == best and column_unique[index]:
                 yield records[index]
                 continue
         yield None
