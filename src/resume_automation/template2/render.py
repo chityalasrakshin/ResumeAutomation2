@@ -16,6 +16,15 @@ from .presentation import display_duration, display_resume, project_date_key
 from .summary import summary_items
 
 
+INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def word_text(value):
+    # Match the layout-aware PDF reader's treatment of encoded hyphens.
+    value = value.replace("\x02", "-").replace("\ufffe", "-")
+    return INVALID_XML.sub("", value)
+
+
 def bullets(key, values):
     return [(key, clean) for value in values if (clean := mask(value))]
 
@@ -84,7 +93,7 @@ def write_document(data, template_path, output_path, *, additional_details=()):
 
     header = doc.sections[0].first_page_header._element
     name_node, = header.xpath(".//w:t[text()='[CANDIDATE NAME]']")
-    name = mask(resume.full_name) or "Candidate Profile"
+    name = word_text(mask(resume.full_name)).strip() or "Candidate Profile"
     name_node.text = name
     doc.core_properties.title = name
     expected = []
@@ -103,6 +112,7 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         body.sectPr.addprevious(node)
         paragraph = Paragraph(node, doc)
         if parts:
+            parts = tuple(map(word_text, parts))
             for run, value in zip(paragraph.runs, parts, strict=True):
                 run.text = value
         expected.append((paragraph.style.name, "".join(parts) if parts else key))

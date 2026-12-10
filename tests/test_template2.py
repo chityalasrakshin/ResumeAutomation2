@@ -717,6 +717,24 @@ class PublicationTests(unittest.TestCase):
                 approved = graph.invoke(Command(resume={"approved": True}), config)
             self.assertTrue(Path(approved["output_docx_path"]).is_file())
 
+    def test_studio_writes_pdf_control_characters_as_safe_word_text(self):
+        bullet = "Re\x02issued invoices and verified café orders."
+        source = f"Taylor Example\nProject 1: Billing\nRole: Engineer\nResponsibilities\n- {bullet}"
+        data = payload()
+        data.update(full_name="Taylor\x00 Example", projects=[dict(
+            project_title="Billing", organization_name="", role="Engineer", responsibilities=[bullet],
+        )])
+        with (
+            TemporaryDirectory() as tmp,
+            patch("resume_automation.template2.sources.read_pdf", return_value=SourceDocument(source, [])),
+            patch("resume_automation.template2.conversion.extract_source", return_value=data),
+        ):
+            path, _ = render_document(".pdf", b"%PDF-1.7", Path(tmp), template_id="template2")
+            document = Document(path)
+
+        self.assertIn("Re-issued invoices and verified café orders.", [p.text for p in document.paragraphs])
+        self.assertEqual(document.core_properties.title, "Taylor Example")
+
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()
         data.update(profile_summary=["https://example.com"], certifications=[" "],
