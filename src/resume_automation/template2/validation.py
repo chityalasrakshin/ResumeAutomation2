@@ -8,7 +8,7 @@ from .presentation import DATE_RANGE
 from .schema import CoforgeResumeSchema
 
 
-def verify(data: CoforgeResumeSchema, source, coverage=None):
+def verify(data: CoforgeResumeSchema, source, coverage=None, *, confirmed_projects=frozenset()):
     issues = list(source.warnings) + (source_coverage(data, source) if coverage is None else coverage)
     if data.confidence_score < 0.90:
         issues.append(f"Low extraction confidence ({data.confidence_score}).")
@@ -56,6 +56,8 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
         )
     ):
         label = f"project {i + 1}"
+        if i + 1 in confirmed_projects:
+            continue
         if project.duration and not DATE_RANGE.search(project.duration):
             issues.append(f"Check {label} duration: a start and end month/year or Present is required.")
         if project.descriptive_title:

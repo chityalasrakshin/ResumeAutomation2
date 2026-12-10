@@ -97,7 +97,12 @@ def read_word(content, capture=None, *, preserve_layout=False):
     warnings = ["Review embedded graphics."] if doc.element.body.xpath(".//w:drawing | .//w:pict") else []
     if capture:
         capture(doc, lines)
-    return SourceDocument("\n".join([*dict.fromkeys(extra), *lines]), warnings, tables=word_sections(doc))
+    return SourceDocument(
+        "\n".join([*dict.fromkeys(extra), *lines]),
+        warnings,
+        tables=word_sections(doc),
+        project_text="" if preserve_layout else "\n".join(word_lines(doc, preserve_layout=True)),
+    )
 
 
 def read_pdf(content, capture=None, *, preserve_layout=False):

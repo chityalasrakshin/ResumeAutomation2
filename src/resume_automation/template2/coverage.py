@@ -65,7 +65,7 @@ def listed_items(text, heading):
         yield item
 
 
-def source_coverage(data, source, *, repair=False, additional_details=None):
+def source_coverage(data, source, *, repair=False, additional_details=None, confirmed_projects=frozenset()):
     """Repair attributable omissions and optionally retain unassigned evidence for Studio."""
     issues = []
     def compare_items(label, items, expected):
@@ -113,6 +113,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
     pdf_blocks = list(project_blocks(data.projects, source.pdf_text))
     for i, (project, record, text_block, pdf_block) in enumerate(
             zip(data.projects, records, text_blocks, pdf_blocks), 1):
+        if i in confirmed_projects:
+            continue
         block = text_block or pdf_block
         if record and record.overview and normalized(project.description) != normalized(record.overview):
             if repair:

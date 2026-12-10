@@ -3,12 +3,85 @@
 import re
 
 from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, SECTION_END
-from .presentation import DATE_RANGE
+from .presentation import DATE_RANGE, display_duration
 from .section_evidence import dated_role, employment_periods
 
 
 def _key(value):
     return " ".join(value.casefold().split())
+
+
+def _words(value):
+    return " ".join(re.findall(r"[^\W_]+", value.casefold()))
+
+
+def _title(value):
+    heading = NUMBERED_PROJECT.match(value) or PROJECT_LABEL.match(value)
+    return _words(heading[1] if heading else value)
+
+
+def _period(value):
+    return _words(display_duration(value) or value)
+
+
+def _matches_numbered_client(project, entry):
+    title = _title(project.project_title) if not project.descriptive_title else ""
+    if title and title == _title(entry.project_title):
+        return True
+    # The gateway can join a client with its slash qualifier or module label.
+    client = _words(entry.client)
+    for name in (project.client, project.organization_name):
+        name = _words(re.split(r"[/|]", name, maxsplit=1)[0])
+        if name and name == client:
+            return True
+    if (project.duration and _period(project.duration) == _period(entry.duration)
+            and _words(entry.employer) in {_words(project.employer), _words(project.organization_name)}
+            and entry.employer):
+        return True
+    return _shares_responsibilities(project, entry)
+
+
+def _shares_responsibilities(project, entry):
+    duties = {_words(duty) for duty in entry.responsibilities}
+    return any(duty and duty in duties for duty in map(_words, project.responsibilities))
+
+
+def reconcile_projects(resume, inventories):
+    """Keep one project per numbered client block and recover omitted named projects."""
+    numbered = max((item.numbered_clients for item in inventories), key=len, default=[])
+    named = max((item.named_projects for item in inventories), key=len, default=[])
+
+    # A document may contain both standalone named projects and a numbered
+    # client roster. Match explicit names before the roster's client names.
+    named_titles = {_title(entry.project_title) for entry in named}
+    remaining = [
+        project for project in resume.projects
+        if (not project.descriptive_title and _title(project.project_title) in named_titles)
+        or not any(_matches_numbered_client(project, entry) for entry in numbered)
+    ]
+    unmatched = remaining.copy()
+    for entry in named:
+        matches = [project for project in unmatched
+                   if not project.descriptive_title and _title(project.project_title) == _title(entry.project_title)]
+        period = _period(entry.duration)
+        match = next((p for p in matches if period and _period(p.duration) == period), None)
+        if match is None and len(matches) == 1:
+            match = matches[0]
+        if match is not None:
+            unmatched.remove(match)
+        elif not matches:
+            attributed = [p for p in unmatched if (p.descriptive_title or not p.project_title)
+                          and _shares_responsibilities(p, entry)]
+            if len(attributed) == 1:
+                project, = attributed
+                project.project_title = entry.project_title
+                project.descriptive_title = False
+                unmatched.remove(project)
+            else:
+                remaining.append(entry)
+
+    resume.projects = [*numbered, *remaining]
+    return frozenset(range(1, len(numbered) + 1))
 
 
 def listed_project(block, title):
@@ -163,9 +236,9 @@ def _project_blocks(projects, text):
         yield "\n".join(block)
 
 
-def recover_layout_fields(resume, source):
+def recover_layout_fields(resume, source, *, confirmed_projects=frozenset()):
     """Recover the universal layout's extra fields from matched project blocks."""
-    resume.employment_history = bool(employment_periods(source.text or source.pdf_text))
+    resume.employment_history = not confirmed_projects and bool(employment_periods(source.text or source.pdf_text))
     fields = (
         ("client", r"(?:client|customer)(?: name)?"),
         ("employer", r"(?:employer|company|organi[sz]ation)(?: name)?"),
@@ -174,9 +247,11 @@ def recover_layout_fields(resume, source):
         ("environment", r"(?:project )?environment|tech(?:nology)? stack|technolog(?:y|ies)|testing approach"),
         ("project_type", r"project type"),
     )
-    for project, primary, native in zip(
+    for index, (project, primary, native) in enumerate(zip(
         resume.projects, _project_blocks(resume.projects, source.text), _project_blocks(resume.projects, source.pdf_text)
-    ):
+    ), 1):
+        if index in confirmed_projects:
+            continue
         blocks = [block for block in (primary, native) if NUMBERED_PROJECT.match(block)] or [primary, native]
         for field, label in fields:
             values = {

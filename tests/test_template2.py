@@ -356,6 +356,50 @@ class PublicationTests(unittest.TestCase):
             self.assertIn(duty, lines[start:start + 10])
         self.assertEqual(lines.count("Reviewed warehouse inventory."), 2)
 
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_structured_conversion_restores_omitted_numbered_client_engagements(self, gateway):
+        first = "Verified upgrade compatibility."
+        second = "Tested order processing."
+        third = "Reviewed warehouse inventory."
+        audit = "Checked reconciliation reports."
+        source = (
+            "Test Candidate\nProject Experience\n"
+            "Test Manager | Example Systems\n#1 Client – {Example Client/SAP Upgrade Testing} | Module – SAP SD\n"
+            f"May 2025 to Aug 2025\n- {first}\n"
+            "Test Manager | Example Systems\n#2 Client – {Example Client/Retail and Manufacturing} | Module – SAP MM\n"
+            f"Apr 2024 to Nov 2024\n- {second}\n"
+            f"#3 Client – Example Client\nKey Contributions: {third}\n"
+            f"Project: Standalone Audit\nClient: Independent Client\nResponsibilities:\n- {audit}\n"
+            "Education\n- Bachelor of Science"
+        )
+        model = dict(payload(), projects=[dict(
+            organization_name="Example Client", project_title="Retail Testing Delivery",
+            descriptive_title=True, role="Test Manager", duration="Apr 2024 to Nov 2024",
+            description="Wrong overview.", responsibilities=[first, second, third],
+        )])
+        gateway.return_value = router_json(model)
+
+        with TemporaryDirectory() as tmp:
+            word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            paragraphs = Document(word).paragraphs
+        lines = [p.text for p in paragraphs]
+        starts = [i for i, p in enumerate(paragraphs) if p.style.name == "Coforge Project"]
+        self.assertEqual(len(starts), 4)
+        blocks = [lines[start:end] for start, end in zip(starts, [*starts[1:], lines.index("Education:")], strict=True)]
+        self.assertEqual([block[0] for block in blocks], [
+            "Project 1: SAP Upgrade Testing", "Project 2: ", "Project 3: ", "Project 4: Standalone Audit",
+        ])
+        self.assertEqual([block[-1] for block in blocks], [first, second, third, audit])
+        self.assertEqual(lines.count("Client: Example Client"), 3)
+        self.assertIn("Duration: May 2025 – Aug 2025", blocks[0])
+        self.assertIn("Environment: SAP SD", blocks[0])
+        self.assertIn("Duration: Apr 2024 – Nov 2024", blocks[1])
+        self.assertIn("Domain: Retail and Manufacturing", blocks[1])
+        self.assertIn("Environment: SAP MM", blocks[1])
+        self.assertEqual(blocks[2][2:-2], [
+            "Organization: ", "Role: ", "Duration: ", "Domain: ", "Environment: ", "Project Description: ",
+        ])
+
     def test_skills_from_separate_lists_project_fields_tables_and_prose(self):
         source = ("Taylor Example\nProfile Summary\nAutomated imports using DuckDB and Polars.\n"
                   "Key Responsibilities\nTest Management Tools | Zephyr, Jira.\n"

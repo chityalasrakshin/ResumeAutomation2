@@ -31,7 +31,6 @@ from .gateway import (  # noqa: F401
 from .mapping import EDUCATION
 from .overviews import (
     NUMBERED_PROJECT,
-    RESPONSIBILITIES,
     SECTION_END,
     WORK_ITEMS,
     Section,
@@ -69,6 +68,7 @@ class SourceDocument:
     warnings: list[str]
     pdf_text: str = ""
     tables: tuple[Section, ...] = ()
+    project_text: str = ""
 
 
 @lru_cache(maxsize=1)
@@ -341,7 +341,7 @@ def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocum
 
 def load_source_with_docling(path: Path) -> SourceDocument:
     from .config import TEXT_FORMATS, WRITER_FORMATS
-    from .sources import load_source
+    from .sources import load_source, word_lines
 
     if path.suffix.lower() in TEXT_FORMATS | WRITER_FORMATS:
         return load_source(path.suffix.lower(), path.read_bytes())
@@ -365,10 +365,12 @@ def load_source_with_docling(path: Path) -> SourceDocument:
     if status == "partial_success":
         warnings.append("Docling converted only part of the document. Inspect the original.")
     tables = ()
+    project_text = ""
     if path.suffix.lower() == ".docx":
         # Docling can log skipped DrawingML without marking the conversion partial.
         doc = Document(path)
         tables = word_sections(doc)
+        project_text = "\n".join(word_lines(doc, preserve_layout=True))
         roots = [doc.element.body] + [rel.target_part.element for rel in doc.part.rels.values()
                                       if rel.reltype in (RT.HEADER, RT.FOOTER)]
         # Candidate contact information can live exclusively in a Word header or text box.
@@ -386,7 +388,7 @@ def load_source_with_docling(path: Path) -> SourceDocument:
             pdf_text = repair_native_pdf_bullet_wraps(_read_pdf_text(path))
         except pypdfium2.PdfiumError:
             warnings.append("Could not read the PDF text layer to cross-check project metadata.")
-    return SourceDocument(unescape(markdown), warnings, pdf_text, tables)
+    return SourceDocument(unescape(markdown), warnings, pdf_text, tables, project_text)
 
 
 def invalid_title(title: str, project: ProjectBlock, skills: set[str]) -> bool:

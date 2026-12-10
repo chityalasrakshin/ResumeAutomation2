@@ -48,7 +48,8 @@ def project_entries(projects, additional_details, *, employment=False):
             ("Client", project.client), ("Organization", employer), ("Role", project.role),
             ("Duration", duration), ("Domain", project.domain), ("Environment", project.environment),
         )]
-        title, description = mask(project.project_title), mask(project.description)
+        title = "" if project.descriptive_title else mask(project.project_title)
+        description = mask(project.description)
         duties = project_contributions(project)
         if not (title or description or duties or any(value for _, value in fields)):
             continue

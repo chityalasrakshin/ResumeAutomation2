@@ -14,10 +14,9 @@ from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id,
 from .coverage import source_coverage
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .flow import corrected_records, mapping_node, publish_pair, review_correction
-from .preparation import prepare_resume
+from .preparation import prepare_extracted, prepare_resume
 from .project_metadata import recover_layout_fields
 from .schema import CoforgeResumeSchema
-from .validation import verify
 
 
 class OrchestrationState(TypedDict, total=False):
@@ -51,10 +50,7 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
         return extract_fields(source)
 
     def extract_fields(source):
-        data = CoforgeResumeSchema.model_validate(extractor(source))
-        coverage = source_coverage(data, source, repair=True)
-        issues = verify(data, source, coverage)
-        recover_layout_fields(data, source)
+        data, coverage, issues = prepare_extracted(source, extractor)
         return {
             "template_id": template_id,
             "extracted_data": data.model_dump(),
