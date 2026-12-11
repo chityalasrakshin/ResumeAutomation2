@@ -15,7 +15,6 @@ from .coverage import source_coverage
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .flow import corrected_records, mapping_node, publish_pair, review_correction
 from .preparation import prepare_extracted, prepare_resume
-from .project_metadata import recover_layout_fields
 from .schema import CoforgeResumeSchema
 
 
@@ -99,7 +98,6 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
                 else load_source_with_docling(Path(state["file_path"]))
             )
             coverage = source_coverage(reviewed, source)
-            recover_layout_fields(reviewed, source)
         return {
             "extracted_data": reviewed.model_dump(),
             "validation_passed": not coverage,

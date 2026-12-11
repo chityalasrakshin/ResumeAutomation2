@@ -258,7 +258,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(gateway.call_count, 1)
         for number, project in enumerate(projects, 1):
             start = lines.index(f"Project {number}: {project['project_title']}")
-            self.assertIn(f"Organization: {project['organization_name']}", lines[start:start + 7])
+            self.assertIn(f"Client: {project['organization_name']}", lines[start:start + 7])
             self.assertIn(f"Role: {project['role']}", lines[start:start + 7])
             self.assertIn(project["responsibilities"][0], lines[start:start + 10])
 
@@ -309,14 +309,12 @@ class PublicationTests(unittest.TestCase):
             path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2", source_only=True)
             paragraphs = [p.text for p in Document(path).paragraphs]
             start = paragraphs.index("TECHNICAL SKILLS") + 1
-            end = paragraphs.index("Projects Details:", start)
+            end = paragraphs.index("Project Details:", start)
             self.assertCountEqual(paragraphs[start:end], [
                 "Modules & Products: SAP S4 Hana MM, SAP SD", "Tools & Technologies: HP Quality Center (ALM)",
             ])
             self.assertEqual([p for p in paragraphs if p.startswith("Client:")],
                              ["Client: Second Ltd", "Client: First Ltd"])
-            self.assertIn("Environment: SAP S4 Hana MM", paragraphs)
-            self.assertIn("Environment: SAP MM, SAP SD", paragraphs)
 
     def test_source_only_recovers_each_numbered_client_project(self):
         doc = Document()
@@ -341,9 +339,6 @@ class PublicationTests(unittest.TestCase):
             word, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2", source_only=True)
             lines = [p.text for p in Document(word).paragraphs]
         self.assertEqual(lines.count("Client: Example Client"), 3)
-        self.assertEqual(lines.count("Organization: Example Systems"), 3)
-        self.assertEqual(lines.count("Environment: SAP SD"), 3)
-        self.assertEqual(lines.count("Domain: Retail and Manufacturing"), 2)
         self.assertIn("Project 1: SAP Upgrade Testing", lines)
         self.assertIn("Project 4: Standalone Audit", lines)
         for number, (period, duty) in enumerate((
@@ -357,47 +352,36 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(lines.count("Reviewed warehouse inventory."), 2)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
-    def test_structured_conversion_restores_omitted_numbered_client_engagements(self, gateway):
-        first = "Verified upgrade compatibility."
-        second = "Tested order processing."
-        third = "Reviewed warehouse inventory."
-        audit = "Checked reconciliation reports."
+    def test_structured_conversion_formats_template_one_project_fields(self, gateway):
         source = (
-            "Test Candidate\nProject Experience\n"
-            "Test Manager | Example Systems\n#1 Client – {Example Client/SAP Upgrade Testing} | Module – SAP SD\n"
-            f"May 2025 to Aug 2025\n- {first}\n"
-            "Test Manager | Example Systems\n#2 Client – {Example Client/Retail and Manufacturing} | Module – SAP MM\n"
-            f"Apr 2024 to Nov 2024\n- {second}\n"
-            f"#3 Client – Example Client\nKey Contributions: {third}\n"
-            f"Project: Standalone Audit\nClient: Independent Client\nResponsibilities:\n- {audit}\n"
+            "Test Candidate\nProject Experience\nProject: Inventory Audit\n"
+            "Client: Northwind\nRole: Analyst\nDuration: January 2021 to March 2022\n"
+            "Overview: Reconciled monthly inventory.\nMy Responsibilities:\n- Checked reconciliation reports.\n"
+            "Client: Contoso\nEmployer: Delivery Systems\nRole: Test Manager\n"
+            "Duration: April 2024 to Present\nProject Description: An upgrade to the retail platform.\n"
+            "My Responsibilities:\n- Verified upgrade compatibility.\n- Tested order processing.\n"
             "Education\n- Bachelor of Science"
         )
-        model = dict(payload(), projects=[dict(
-            organization_name="Example Client", project_title="Retail Testing Delivery",
-            descriptive_title=True, role="Test Manager", duration="Apr 2024 to Nov 2024",
-            description="Wrong overview.", responsibilities=[first, second, third],
-        )])
+        model = dict(payload(), projects=[
+            dict(organization_name="Northwind", project_title="Inventory Audit", descriptive_title=False,
+                 role="Analyst", duration="", description="", responsibilities=[]),
+            dict(organization_name="Contoso", project_title="Retail Upgrade Testing", descriptive_title=True,
+                 role="Test Manager", duration="", description="", responsibilities=["Verified upgrade compatibility."]),
+        ])
         gateway.return_value = router_json(model)
+        self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
         with TemporaryDirectory() as tmp:
             word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
-            paragraphs = Document(word).paragraphs
-        lines = [p.text for p in paragraphs]
-        starts = [i for i, p in enumerate(paragraphs) if p.style.name == "Coforge Project"]
-        self.assertEqual(len(starts), 4)
-        blocks = [lines[start:end] for start, end in zip(starts, [*starts[1:], lines.index("Education:")], strict=True)]
-        self.assertEqual([block[0] for block in blocks], [
-            "Project 1: SAP Upgrade Testing", "Project 2: ", "Project 3: ", "Project 4: Standalone Audit",
-        ])
-        self.assertEqual([block[-1] for block in blocks], [first, second, third, audit])
-        self.assertEqual(lines.count("Client: Example Client"), 3)
-        self.assertIn("Duration: May 2025 – Aug 2025", blocks[0])
-        self.assertIn("Environment: SAP SD", blocks[0])
-        self.assertIn("Duration: Apr 2024 – Nov 2024", blocks[1])
-        self.assertIn("Domain: Retail and Manufacturing", blocks[1])
-        self.assertIn("Environment: SAP MM", blocks[1])
-        self.assertEqual(blocks[2][2:-2], [
-            "Organization: ", "Role: ", "Duration: ", "Domain: ", "Environment: ", "Project Description: ",
+            lines = [p.text for p in Document(word).paragraphs]
+        self.assertEqual(lines[lines.index("Project Details:"):lines.index("Education:")], [
+            "Project Details:", "Project 1: Retail Upgrade Testing", "Client: Contoso",
+            "Duration: Apr 2024 – Present", "Role: Test Manager",
+            "Project Description: An upgrade to the retail platform.", "Key Contributions:",
+            "Verified upgrade compatibility.", "Tested order processing.",
+            "Project 2: Inventory Audit", "Client: Northwind", "Duration: Jan 2021 – Mar 2022",
+            "Role: Analyst", "Project Description: Reconciled monthly inventory.", "Key Contributions:",
+            "Checked reconciliation reports.",
         ])
 
     def test_skills_from_separate_lists_project_fields_tables_and_prose(self):
@@ -416,7 +400,7 @@ class PublicationTests(unittest.TestCase):
                                           source_only=True)
             lines = [p.text for p in Document(document).paragraphs]
             start = lines.index("TECHNICAL SKILLS") + 1
-            end = lines.index("Projects Details:", start)
+            end = lines.index("Project Details:", start)
             self.assertCountEqual(lines[start:end], [
                 "Test Management Tools: Zephyr, Jira", "Tools & Technologies: Playwright, DuckDB, Polars",
                 "Modules & Products: Billing, Inventory, Treasury",
@@ -505,11 +489,13 @@ class PublicationTests(unittest.TestCase):
             for paragraph in doc.paragraphs[1:1 + len(summary)]:
                 self.assertTrue(paragraph._p.xpath("./w:pPr/w:numPr/w:numId"))
             self.assertIn("Core Competencies: Case management, Workflow automation", lines)
-            self.assertEqual(lines[lines.index("Professional Experience:"):], [
-                "Professional Experience:", "Organization: Example Bank", "Role: Associate Consultant",
-                "Duration: Jan 2023 – Present", "Key Contributions:", "Reviewed the release checklist.",
-                "Organization: Example Systems", "Role: Developer", "Duration: Jan 2021 – Dec 2022",
-                "Key Contributions:", "Built the integration.", "KEY ACHIEVEMENTS", "Won the delivery award.",
+            self.assertEqual(lines[lines.index("Project Details:"):], [
+                "Project Details:", "Project 1: ", "Client: Example Bank", "Duration: Jan 2023 – Present",
+                "Role: Associate Consultant", "Project Description: ", "Key Contributions:",
+                "Reviewed the release checklist.",
+                "Project 2: ", "Client: Example Systems", "Duration: Jan 2021 – Dec 2022",
+                "Role: Developer", "Project Description: ", "Key Contributions:", "Built the integration.",
+                "KEY ACHIEVEMENTS", "Won the delivery award.",
                 "Education:", "Bachelor of Science"])
         with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
                    return_value=router_json(wrong)) as gateway:
@@ -574,13 +560,11 @@ class PublicationTests(unittest.TestCase):
                 end = next(i for i in range(start + 1, len(lines))
                            if lines[i].startswith("Project 2:") or lines[i] == "Education:")
                 block = lines[start:end]
-                self.assertIn("Organization: ", block)
-                self.assertIn("Role: " + project["role"], block)
-                self.assertIn("Environment: SQL", block)
-                self.assertIn("Project Type: Upgrade", block)
-                self.assertIn("Project Description: " + title + " overview.", block)
-                self.assertEqual(block[block.index("Key Contributions:") + 1:],
-                                 ["Built " + title + ".", "Tested " + title + "."])
+                period = project["duration"].replace(" - ", " – ")
+                self.assertEqual(block, [
+                    f"Project {number}: {title}", "Client: ", f"Duration: {period}", f"Role: {project['role']}",
+                    f"Project Description: {title} overview.", "Key Contributions:", f"Built {title}.", f"Tested {title}.",
+                ])
         with patch("resume_automation.template2.extraction.call_coforge_ai_studio",
                    return_value=router_json(wrong)) as gateway:
             self.assert_studio_extraction_matches_template_one(".docx", upload.getvalue(), gateway)
@@ -614,7 +598,7 @@ class PublicationTests(unittest.TestCase):
             self.assertIn(description, text)
             self.assertIn(duty, text)
             self.assertNotIn(composite, text)
-            self.assertIn("Insurance", text)
+            self.assertNotIn("Domain:", text)
         self.assertEqual(gateway.call_count, 1)
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
@@ -748,7 +732,7 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual([p.text for p in doc.paragraphs], ["Education:", "Bachelor of Science"])
             doc = Document(layout.write(resume, Path(tmp), additional_details=["Reviewed the migration."]))
             self.assertEqual([p.text for p in doc.paragraphs],
-                             ["Projects Details:", "Reviewed the migration.", "Education:", "Bachelor of Science"])
+                             ["Project Details:", "Reviewed the migration.", "Education:", "Bachelor of Science"])
 
     def test_review_resume_and_multi_page_artifacts(self):
         with TemporaryDirectory() as tmp:
@@ -777,14 +761,13 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(word.name, "Morgan Example - Senior Analyst.docx")
             self.assertEqual(word.with_suffix(".pdf"), Path(done["output_pdf_path"]))
             doc = Document(word)
-            self.assertEqual(sum(p.text == "Projects Details:" for p in doc.paragraphs), 1)
+            self.assertEqual(sum(p.text == "Project Details:" for p in doc.paragraphs), 1)
             self.assertEqual(sum(p.text == "Key Contributions:" for p in doc.paragraphs), 1)
             self.assertTrue(any(p.text.endswith("number 149.") for p in doc.paragraphs))
             self.assertEqual([p.text for p in doc.paragraphs if p.style.name == "Coforge Section"],
-                             ["Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS", "Projects Details:"])
+                             ["Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS", "Project Details:"])
             self.assertEqual([p.text for p in doc.paragraphs if p.style.name == "Coforge Metadata"],
-                             ["Client: Retail Client", "Organization: Example Ltd", "Role: Senior Analyst",
-                              "Duration: Jan 2023 – Mar 2023", "Domain: Retail", "Environment: Python"])
+                             ["Client: Org 3", "Duration: Jan 2023 – Mar 2023", "Role: Senior Analyst"])
             self.assertEqual(sum(p.text == project["responsibilities"][-1] for p in doc.paragraphs), 1)
             self.assertNotIn("Quality Checks", [p.text for p in doc.paragraphs])
             self.assertFalse(doc.tables)
@@ -804,7 +787,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(sum("Key Contributions:" in p for p in pages), 1)
                 self.assertTrue(all(len(p.split()) > 20 for p in pages))
 
-    def test_each_project_has_one_ordered_list_when_it_has_contributions(self):
+    def test_each_project_has_one_ordered_contribution_list(self):
         data = payload()
         first, second, third = data["projects"]
         first.update(responsibilities=["Roles & Responsibilities:", "Reviewed releases.", "Ran tests."],
@@ -814,7 +797,7 @@ class PublicationTests(unittest.TestCase):
                      ])
         second.update(responsibilities=[], contribution_groups=[
             {"heading": "Release duties", "items": ["Reviewed releases."]}])
-        third.update(responsibilities=["Key Contributions:"], contribution_groups=[])
+        third.update(responsibilities=[], contribution_groups=[])
         with TemporaryDirectory() as tmp:
             path = get_template("template2").write(CoforgeResumeSchema.model_validate(data), Path(tmp))
             actual = [(p.style.name, p.text) for p in Document(path).paragraphs
@@ -826,6 +809,7 @@ class PublicationTests(unittest.TestCase):
             ("Coforge Bullet", "Built a test suite."), ("Coforge Bullet", "Tracked defects."),
             ("Coforge Project", "Project 2: Project 2"), ("Coforge Subheading", "Key Contributions:"),
             ("Coforge Bullet", "Reviewed releases."), ("Coforge Project", "Project 3: Project 1"),
+            ("Coforge Subheading", "Key Contributions:"),
         ])
 
     def test_studio_matches_template_one_for_separate_work_item_headings(self):

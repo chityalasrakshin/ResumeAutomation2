@@ -25,7 +25,6 @@ from .mapping import (
 )
 from .overviews import WORK_ITEMS
 from .presentation import DATE_RANGE
-from .project_metadata import reconcile_projects, recover_layout_fields
 from .schema import CoforgeResumeSchema, ProjectBlock
 from .section_evidence import (
     dated_role,
@@ -257,21 +256,8 @@ def source_resume(text, *, inventory=None):
 
 def prepare_extracted(source, extractor, *, additional_details=None):
     resume = CoforgeResumeSchema.model_validate(extractor(source))
-    inventories = []
-    for reading in dict.fromkeys((getattr(source, "project_text", ""), source.text, source.pdf_text)):
-        if not reading:
-            continue
-        if not any(_NUMBERED_CLIENT.match(line) or project_heading(line)
-                   for raw in reading.splitlines() if (line := source_line(raw))):
-            continue
-        inventory = ProjectInventory()
-        source_resume(reading, inventory=inventory)
-        inventories.append(inventory)
-    confirmed = reconcile_projects(resume, inventories)
-    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details,
-                               confirmed_projects=confirmed)
-    warnings = verify(resume, source, coverage, confirmed_projects=confirmed)
-    recover_layout_fields(resume, source, confirmed_projects=confirmed)
+    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
+    warnings = verify(resume, source, coverage)
     return resume, coverage, warnings
 
 
