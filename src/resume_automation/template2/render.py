@@ -10,9 +10,11 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
+from resume_automation_template1.template_engine import _items
+
 from .evidence.overviews import WORK_ITEMS
 from .evidence.summary import summary_items
-from .mapping import MARK, mask
+from .mapping import MARK, PROJECTS, mask
 from .presentation import display_duration, display_resume, project_date_key
 
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -29,8 +31,11 @@ def bullets(key, values):
 
 
 def project_contributions(project):
-    """Keep source order and recover any bullets stored only in a named group."""
+    """Use Template 1's bullet boundaries and support saved contribution groups."""
     groups = project.contribution_groups
+    if not groups:
+        return [("project_1_contribution_1", text) for text in _items(project.responsibilities)]
+
     headings = {mask(group.heading).casefold().rstrip(" :") for group in groups}
     seen = set()
     items = []
@@ -46,35 +51,26 @@ def project_contributions(project):
     return items
 
 
-def project_entries(projects, additional_details, *, employment=False):
+def project_entries(projects, additional_details):
     entries = bullets("project_1_contribution_1", additional_details)
     number = 0
     for project in sorted(projects, key=lambda p: project_date_key(p.duration), reverse=True):
-        duration = display_duration(project.duration).replace(" - ", " – ") or project.duration
-        employer = project.employer or (project.organization_name if not project.client else "")
-        fields = [(label, mask(value)) for label, value in (
-            ("Client", project.client), ("Organization", employer), ("Role", project.role),
-            ("Duration", duration), ("Domain", project.domain), ("Environment", project.environment),
-        )]
-        title = "" if project.descriptive_title else mask(project.project_title)
-        description = mask(project.description)
+        duration = display_duration(project.duration).replace(" - ", " – ")
+        title = project.project_title.strip()
+        description = " ".join(project.description.split())
         duties = project_contributions(project)
-        if not (title or description or duties or any(value for _, value in fields)):
+        if not any((title, project.organization_name, duration, project.role, description, duties)):
             continue
         number += 1
-        if employment:
-            entries.append(("project_1_name", "Organization: ", mask(employer)))
-        else:
-            entries.append(("project_1_name", f"Project {number}: ", title))
-        entries.extend(("project_1_" + label.lower(), label + ": ", value) for label, value in fields
-                       if not employment or (value and label != "Organization"))
-        if project.project_type:
-            entries.append(("project_1_domain", "Project Type: ", mask(project.project_type)))
-        if description or not employment:
-            entries.append(("project_1_description", "Project Description: ", description))
-        if duties:
-            entries.append(("Key Contributions:",))
-            entries.extend(duties)
+        entries.extend([
+            ("project_1_name", f"Project {number}: ", title),
+            ("project_1_client", "Client: ", project.organization_name),
+            ("project_1_duration", "Duration: ", duration),
+            ("project_1_role", "Role: ", project.role.strip()),
+            ("project_1_description", "Project Description: ", description),
+            ("Key Contributions:",),
+            *duties,
+        ])
     return entries
 
 
@@ -131,13 +127,7 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         if values:
             skill_entries.append(("skill_1_category", mask(category) or "Technical Skills", ": ", values))
     section("TECHNICAL SKILLS", skill_entries)
-    employment = resume.employment_history and bool(resume.projects) and all(
-        p.employer and p.role and p.duration and not (p.project_title or p.project_type) for p in resume.projects)
-    work = project_entries(resume.projects, additional_details, employment=employment)
-    if employment:
-        section("Projects Details:", work, "Professional Experience:")
-    else:
-        section("Projects Details:", work)
+    section(PROJECTS, project_entries(resume.projects, additional_details))
     section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
     section("Education:", bullets("education_1", resume.education))
 

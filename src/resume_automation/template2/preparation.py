@@ -3,12 +3,11 @@
 from ..studio.uploads import BatchError
 from .coverage import source_coverage
 from .evidence.education import education_entries
-from .evidence.project_metadata import reconcile_projects, recover_layout_fields
 from .evidence.skill_lists import organize_skills
 from .evidence.source_parser import ProjectInventory as ProjectInventory
 from .evidence.source_parser import numbered_client_fields as numbered_client_fields
-from .evidence.source_parser import read_project_inventories, source_resume
 from .evidence.source_parser import source_line as source_line
+from .evidence.source_parser import source_resume
 from .schema import CoforgeResumeSchema
 from .validation import verify
 
@@ -16,12 +15,8 @@ from .validation import verify
 def prepare_extracted(source, extractor, *, additional_details=None):
     """Reconcile extracted data with source evidence and collect review warnings."""
     resume = CoforgeResumeSchema.model_validate(extractor(source))
-    inventories = read_project_inventories(source)
-    confirmed = reconcile_projects(resume, inventories)
-    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details,
-                               confirmed_projects=confirmed)
-    warnings = verify(resume, source, coverage, confirmed_projects=confirmed)
-    recover_layout_fields(resume, source, confirmed_projects=confirmed)
+    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
+    warnings = verify(resume, source, coverage)
     return resume, coverage, warnings
 
 

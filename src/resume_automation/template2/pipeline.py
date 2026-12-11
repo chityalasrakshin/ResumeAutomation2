@@ -12,7 +12,6 @@ from langgraph.types import interrupt
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from .coverage import source_coverage
-from .evidence.project_metadata import recover_layout_fields
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .flow import corrected_records, mapping_node, publish_pair, review_correction
 from .preparation import prepare_extracted, prepare_resume
@@ -47,7 +46,6 @@ def _review_extracted_fields(state, decision):
             else load_source_with_docling(Path(state["file_path"]))
         )
         coverage = source_coverage(reviewed, source)
-        recover_layout_fields(reviewed, source)
     return {
         "extracted_data": reviewed.model_dump(),
         "validation_passed": not coverage,

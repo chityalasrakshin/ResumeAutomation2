@@ -18,7 +18,7 @@ _thread_locks = [Lock() for _ in range(64)]
 
 def _source_digest(path: Path, template_id=TEMPLATE2_ID) -> str:
     if template_id == TEMPLATE2_ID:
-        digest = sha256(b"coforge-universal-v8\0")
+        digest = sha256(b"coforge-universal-v9\0")
     else:
         # Domain-separate new layouts from every legacy v7 source digest.
         digest = sha256(b"coforge-template\0" + template_id.encode() + b"\0")
