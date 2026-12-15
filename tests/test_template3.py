@@ -63,10 +63,13 @@ class Template3Tests(TestCase):
             self.assertEqual(states[0][field], states[1][field])
         self.assertNotEqual(states[0]["output_docx_path"], states[1]["output_docx_path"])
         self.assertEqual(states[1], states[2])
-        self.assertEqual(bodies[0], bodies[1])
+        self.assertEqual(bodies[1], [
+            ("Coforge Section", "Project Experience:") if row == ("Coforge Section", "Project Details:") else row
+            for row in bodies[0]
+        ])
         self.assertEqual([text for style, text in bodies[1] if style == "Coforge Section"], [
             "Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS",
-            "Project Details:", "KEY ACHIEVEMENTS", "Education:",
+            "Project Experience:", "KEY ACHIEVEMENTS", "Education:",
         ])
 
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
@@ -100,10 +103,20 @@ class Template3Tests(TestCase):
         item = result["files"][0]
         word = Document(BytesIO(client.get(item["download_url"]).data))
         self.assertEqual(word.sections[0].first_page_header._element.xpath(".//w:t/text()"), ["Test Candidate"])
+        self.assertFalse(word.sections[0].header._element.xpath(".//w:t/text()"))
+        self.assertEqual([p.text for p in word.paragraphs].count("Project Experience:"), 1)
         with pdfium.PdfDocument(client.get(item["preview_url"]).data) as pdf:
-            pages = [page.get_textpage().get_text_bounded() for page in pdf]
+            pages = []
+            for index, page in enumerate(pdf):
+                text = page.get_textpage()
+                pages.append(text.get_text_bounded())
+                if index:
+                    # Body text now fills the space previously reserved for the running title.
+                    self.assertTrue(text.get_text_bounded(bottom=page.get_height() - 100).strip())
         self.assertGreater(len(pages), 1)
         self.assertIn("Test Candidate", pages[0])
         self.assertIn(duties[-1], "".join(pages))
         self.assertTrue(all("www.coforge.com" in page for page in pages))
-        self.assertTrue(all("Project Experience" in page and "Test Candidate" not in page for page in pages[1:]))
+        self.assertEqual("".join(pages).count("Project Experience"), 1)
+        self.assertNotIn("Project Details", "".join(pages))
+        self.assertTrue(all("Test Candidate" not in page for page in pages[1:]))
