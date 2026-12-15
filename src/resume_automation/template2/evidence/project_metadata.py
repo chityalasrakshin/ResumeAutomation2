@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from functools import cache
 from typing import Iterator
 
-from ..presentation import DATE_RANGE, display_duration
+from ..presentation import DATE_RANGE, display_duration, project_date_key
 from ..schema import ProjectBlock
 from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, SECTION_END, word_key
 from .section_evidence import dated_role, employment_periods
@@ -23,6 +23,34 @@ def _title(value):
 
 def _period(value):
     return word_key(display_duration(value) or value)
+
+
+def reconcile_summary_roles(projects, summary_roles):
+    """Link two-line employment summary rows to dated projects for the same company."""
+    named = [p for p in projects if p.project_title and p.organization_name and DATE_RANGE.search(p.duration)]
+    for row in summary_roles:
+        if (row.project_title or row.description or not DATE_RANGE.search(row.duration)
+                or len(row.responsibilities) != 1):
+            continue
+        # The employer/location line follows the role and dates in a compact roster.
+        company = re.split(r",|\s+\(via\b", row.responsibilities[0], maxsplit=1, flags=re.I)[0]
+        key = word_key(company)
+        if not key:
+            continue
+        end, start = project_date_key(row.duration)
+        matches = []
+        for project in named:
+            project_end, project_start = project_date_key(project.duration)
+            if project_start > end or start > project_end:
+                continue
+            client = word_key(project.organization_name)
+            if (key == client or key in map(word_key, project.organization_name.split("/"))
+                    or (" " in key and client.startswith(key + " ") and start <= project_start <= project_end <= end)):
+                matches.append(project)
+        if matches:
+            for project in matches:
+                project.role = project.role or row.role
+            projects.remove(row)
 
 
 def _unique_anchor(lines: list[str], anchor: str) -> int | None:

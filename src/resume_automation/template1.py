@@ -8,13 +8,15 @@ from resume_automation_template1.presentation import DATE_RANGE
 from resume_automation_template1.schema import CoforgeResumeSchema, ProjectBlock
 from resume_automation_template1.studio import conversion as original
 
-from .experience import missing_entries, work_heading
+from .experience import consolidate_projects, missing_entries, work_heading
 
 _INSTRUCTIONS = (
     "Include every distinct work assignment as a project, including additional, other, earlier, "
     "short or nontechnical experience anywhere in the resume. Keep entries even with no title, "
     "dates or duties. Leave unsupported fields empty. Do not duplicate parent employment for "
-    "projects already listed.\n\nResume evidence:\n"
+    "projects already listed. When a brief list repeats a detailed project, use the detailed "
+    "entry and its dates once. Put heading dates in duration, outside project_title. Keep "
+    "distinct assignments from Additional Projects even if numbering restarts.\n\nResume evidence:\n"
 )
 
 
@@ -28,7 +30,7 @@ def extract_source(source, extractor=None):
     pending = [project for project in additions if not project.project_title and project.responsibilities]
     if pending and extractor is None:
         repair_titles(resume.model_copy(update={"projects": pending}), source)
-    resume.projects.extend(additions)
+    resume.projects = consolidate_projects(resume.projects, additions)
     return resume
 
 

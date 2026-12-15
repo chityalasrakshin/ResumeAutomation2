@@ -1,9 +1,10 @@
 """Read individual work entries independently of the resume's section names."""
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 
-from resume_automation_template1.presentation import DATE_RANGE, project_date_key
+from resume_automation_template1.presentation import DATE_RANGE, display_duration, project_date_key
 
 _WORK = re.compile(
     r"(?:(?:additional|other|earlier|prior|previous|relevant|past|professional|work|career|"
@@ -36,6 +37,10 @@ _COLUMN = re.compile(
 )
 
 
+def _key(value):
+    return " ".join(re.findall(r"\w+", value.casefold()))
+
+
 @dataclass
 class Experience:
     role: str = ""
@@ -45,20 +50,17 @@ class Experience:
     responsibilities: list[str] = field(default_factory=list)
 
     def matches(self, project):
-        def key(value):
-            return " ".join(re.findall(r"\w+", value.casefold()))
-
         if self.organization_name and project.organization_name:
             # A location after a comma is often absent from the extracted employer.
-            if key(self.organization_name.split(",")[0]) != key(project.organization_name.split(",")[0]):
+            if _key(self.organization_name.split(",")[0]) != _key(project.organization_name.split(",")[0]):
                 return False
         if self.project_title:
             title = _PROJECT.match(project.project_title)
-            return key(self.project_title) == key(title[1] if title else project.project_title)
+            return _key(self.project_title) == _key(title[1] if title else project.project_title)
         if (self.duration and project.duration
                 and project_date_key(self.duration) != project_date_key(project.duration)):
             return False
-        if project.role and key(self.role) != key(project.role):
+        if project.role and _key(self.role) != _key(project.role):
             return False
         return bool((self.organization_name and project.organization_name) or project.role)
 
@@ -142,7 +144,10 @@ def work_entries(text):
                 yield current
                 current = None
             current = current or Experience()
-            current.project_title = project[1].partition("|")[0].strip()
+            name, _, dates = project[1].partition("|")
+            current.project_title = name.strip()
+            if DATE_RANGE.fullmatch(dates.strip()) or _YEARS.fullmatch(dates.strip()):
+                current.duration = dates.strip()
             excluded = False
             continue
         if excluded and "|" not in line and (line.isupper() or raw.lstrip().startswith("#")):
@@ -201,3 +206,92 @@ def missing_entries(projects, readings):
             if not any(entry.matches(other) for other in seen):
                 seen.append(entry)
                 yield entry
+
+
+def _period(value):
+    return _key(display_duration(value) or value)
+
+
+def _split_heading_period(project) -> bool:
+    """Move a trailing date range out of a project name, keeping version numbers."""
+    title = project.project_title
+    match = DATE_RANGE.search(title) or _YEARS.search(title)
+    if not match or title[match.end():].strip(" )]."):
+        return False
+    # The general date parser accepts a day, swallowing the 2 in "Stage 2 Jun 2024".
+    if day := re.match(r"\d\s+", match[0]):
+        month = DATE_RANGE.match(title, match.start() + day.end())
+        if month and title[:match.start()].rstrip()[-1:].isalnum():
+            match = month
+    name = title[:match.start()].rstrip(" ([|,–—-")
+    if not name:
+        return False
+    project.project_title = name
+    project.duration = match[0]
+    return True
+
+
+def _detail(project):
+    duties = project.responsibilities or getattr(project, "contribution_groups", None)
+    return (
+        bool(project.description) + bool(duties),
+        bool(project.role) + bool(project.organization_name),
+        len(project.responsibilities),
+    )
+
+
+def _client_key(project):
+    return _key((getattr(project, "client", "") or project.organization_name).partition(",")[0])
+
+
+def _matching_slot(project, candidates, result, heading_dates, inline):
+    client = _client_key(project)
+    slots = [i for i in candidates if not client or _client_key(result[i]) in ("", client)]
+    period = _period(project.duration)
+    matches = [i for i in slots if period and _period(result[i].duration) == period]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    if len(slots) != 1:
+        return None
+    slot = slots[0]
+    existing = result[slot]
+    if not period or not existing.duration:
+        return slot
+    # Employment and project end months can differ. Only resolve this when a
+    # single dated heading agrees with the extracted title, client and start.
+    if (inline != (slot in heading_dates) and client and _client_key(existing)
+            and project_date_key(existing.duration)[1] == project_date_key(project.duration)[1]):
+        return slot
+    return None
+
+
+def consolidate_projects(projects, recovered=()):
+    """Prefer detailed assignments over roster rows and repeated PDF readings."""
+    result = []
+    by_title = defaultdict(list)
+    heading_dates = {}
+    for index, project in enumerate([*projects, *recovered]):
+        if project.descriptive_title or not project.project_title:
+            result.append(project)
+            continue
+        inline = _split_heading_period(project)
+        heading = _PROJECT.match(project.project_title)
+        key = _key(heading[1] if heading else project.project_title)
+        slot = _matching_slot(project, by_title[key], result, heading_dates, inline) if key else None
+        if slot is None:
+            slot = len(result)
+            by_title[key].append(slot)
+            result.append(project)
+        else:
+            existing = result[slot]
+            # A raw reading can mistake metadata for duties. Keep structured detail.
+            if _detail(project) > _detail(existing) and (index < len(projects) or not _detail(existing)[0]):
+                project.duration = project.duration or existing.duration
+                result[slot] = project
+            elif not existing.duration:
+                existing.duration = project.duration
+        if inline:
+            heading_dates[slot] = project.duration
+        if slot in heading_dates:
+            result[slot].duration = heading_dates[slot]
+    return result

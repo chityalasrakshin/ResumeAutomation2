@@ -668,6 +668,60 @@ class PublicationTests(unittest.TestCase):
                                                 technical_skills={}))
         self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
+    def test_project_summary_prefers_detail_and_keeps_distinct_assignments(self):
+        from resume_automation.template2.preparation import prepare_resume
+
+        text = """Test Candidate
+Project Summary
+Project 1: Claims Portal (Jan 2024 - Present)
+Project Details
+Project: Claims Portal
+Duration: January 2024 to Till Date
+Client: Example Bank
+Project Description: Processes claims.
+Responsibilities:
+- Tested claims.
+Additional Projects
+Project: Claims Portal Jan 2020 - Sep 2020
+Project: Billing Jan 2020 - Sep 2020"""
+        summary = dict(project_title="Claims Portal", duration="Jan 2024 - Present",
+                       organization_name="", role="", responsibilities=[])
+        detail = dict(summary, organization_name="Example Bank", description="Processes claims.",
+                      responsibilities=["Tested claims."])
+        for extractor in (None, lambda _: dict(payload(), projects=[summary, detail]),
+                          lambda _: dict(payload(), projects=[detail, summary])):
+            with self.subTest(extractor=extractor):
+                resume, _, _ = prepare_resume(SourceDocument(text, [], text), extractor)
+                self.assertEqual([p.project_title for p in resume.projects],
+                                 ["Claims Portal", "Claims Portal", "Billing"])
+                self.assertEqual(resume.projects[0].description, "Processes claims.")
+                self.assertEqual(resume.projects[0].responsibilities, ["Tested claims."])
+                self.assertEqual(resume.projects[1].duration, "Jan 2020 - Sep 2020")
+
+    def test_source_only_employment_summary_keeps_unrelated_work(self):
+        from resume_automation.template2.preparation import prepare_source_only
+
+        text = """Test Candidate
+Employment Summary
+Test Analyst Jan 2022 - Jun 2023
+Example Bank (via Provider), Sydney
+Engineer Jan 2019 - Dec 2020
+Example Bank, Sydney
+Consultant Jan 2022 - Jun 2023
+Other Company, London
+Projects Undertaken:
+Project 1: Audit Jan 2023 - Jun 2023
+Organisation: Example Bank
+- Assisted the lead developer.
+Project 2: Reports Jan 2022 - Dec 2022
+Organisation: Example Bank
+- Tested reporting."""
+        resume, _, _ = prepare_source_only(SourceDocument(text, []))
+        self.assertEqual([(p.project_title, p.role) for p in resume.projects], [
+            ("", "Engineer"), ("", "Consultant"), ("Audit", "Test Analyst"), ("Reports", "Test Analyst"),
+        ])
+        self.assertEqual(resume.projects[2].responsibilities, ["Assisted the lead developer."])
+
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_studio_matches_template_one_for_numbered_projects(self, gateway):
         from resume_automation.template2.extraction import _repair_pdf_bullet_wraps

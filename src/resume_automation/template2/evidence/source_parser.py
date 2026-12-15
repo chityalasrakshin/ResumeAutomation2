@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass, field
 
-from ...experience import employer_line, role_header, work_heading
+from ...experience import consolidate_projects, employer_line, role_header, work_heading
 from ..mapping import (
     AWARDS,
     CERTS,
@@ -24,6 +24,7 @@ from ..mapping import (
 from ..presentation import DATE_RANGE
 from ..schema import CoforgeResumeSchema, ProjectBlock
 from .overviews import WORK_ITEMS
+from .project_metadata import reconcile_summary_roles
 from .section_evidence import (
     dated_role,
     employment_periods,
@@ -105,6 +106,8 @@ def source_resume(text, *, inventory=None):
         start = next((i for i, line in enumerate(lines) if line.casefold() == "resume"), 0)
         lines = lines[start:]
     parent_employer = ""
+    employment_summary = False
+    summary_roles = []
     cleaned = []
     paragraph_break = False
     for raw in lines:
@@ -141,10 +144,17 @@ def source_resume(text, *, inventory=None):
             continue
         label, _, rest = line.partition(":")
         heading = section_heading(label)
+        if label.casefold() == "employment summary":
+            heading = JOBS
+        if (label.casefold() in ("project summary", "projects undertaken")
+                and not rest.strip() and project_heading(next_line)):
+            heading = PROJECTS
         if _PRIVATE_SECTION.fullmatch(label.strip()):
+            employment_summary = False
             section, project, in_header = "private", None, False
             continue
         if label.casefold() in ("other", "other projects", "additional projects"):
+            employment_summary = False
             section, project, in_header = "other", None, False
             continue
         if not heading and work_heading(label):
@@ -154,6 +164,8 @@ def source_resume(text, *, inventory=None):
             continue
         if title and title[1].strip():
             heading = ""
+        if heading or title:
+            employment_summary = label.casefold() == "employment summary"
         if heading:
             if project and heading == PROJECTS and label.strip().casefold() == "projects":
                 description = True
@@ -190,12 +202,15 @@ def source_resume(text, *, inventory=None):
             else:
                 parent_employer = ""
             project = engagement(**header)
+            if employment_summary and next_line and not cleaned[index + 1][1].endswith("- "):
+                summary_roles.append(project)
             section, description, in_header = JOBS, False, False
             continue
         if section == JOBS and line.count("|") == 1 and dated_role(next_line):
             parent_employer = line.partition("|")[0].strip()
             continue
-        if section in (JOBS, PROJECTS) and title_role(line) and project_heading(next_line):
+        if (section in (JOBS, PROJECTS) and not cleaned[index][1].endswith("- ")
+                and title_role(line) and project_heading(next_line)):
             project = engagement(role=line)
             description = False
             continue
@@ -204,6 +219,9 @@ def source_resume(text, *, inventory=None):
                 project.project_title = name
             else:
                 project = engagement(project_title=name)
+            dates = title[1].partition("|")[2].strip()
+            if DATE_RANGE.fullmatch(dates) or YEAR_RANGE.fullmatch(dates):
+                project.duration = dates
             if inventory is not None:
                 inventory.named_projects.append(project)
             section, description, in_header = PROJECTS, False, False
@@ -260,6 +278,9 @@ def source_resume(text, *, inventory=None):
         if item.environment:
             recover_skill_lists(skills, "Environment: " + item.environment)
     resume.technical_skills = skills
+    resume.projects = consolidate_projects(resume.projects)
+    if summary_roles:
+        reconcile_summary_roles(resume.projects, summary_roles)
     resume.employment_history = bool(employment_periods(text))
     return resume
 

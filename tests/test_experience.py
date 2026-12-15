@@ -68,6 +68,67 @@ class AdditionalExperienceTests(TestCase):
                 self.assertNotIn("Example University", blocks[2])
                 self.assertNotIn("Languages known", blocks[2])
 
+    def test_dated_project_headings_do_not_reappear_after_recovery(self):
+        source = """Test Candidate
+Employment Summary
+Test Analyst Jun 2013 - Aug 2013
+PROJECTS UNDERTAKEN:
+Project 1: Order Management System 2 Jun 2026 – Till Date
+Organisation: Store
+Industry: Retail
+Environment: Agile
+Responsibilities:
+- Automated order checks.
+Project 2: Migration Jun 2021 –Jan 2022
+Organisation: Bank
+Responsibilities:
+- Tested data migration.
+Project 3: Portal Stage 2 Jun 2013 to Jul 2013
+Organisation: Power
+Responsibilities:
+- Checked account balances.
+Additional Projects
+Project 1: Archive Index | Jan 2010 - May 2010
+Client: Museum
+Responsibilities:
+- Indexed exhibits."""
+        projects = [
+            dict(project_title=title, duration=duration, organization_name=client, role="Test Analyst",
+                 description="", descriptive_title=False, responsibilities=[duty])
+            for title, duration, client, duty in (
+                ("Order Management System 2", "June 2026 - Present", "Store", "Automated order checks."),
+                ("Migration", "Jun 2021 - Jan 2022", "Bank", "Tested data migration."),
+                ("Portal Stage 2", "Jun 2013 - Aug 2013", "Power", "Checked account balances."),
+            )
+        ]
+        brief = dict(projects[1], project_title="Migration Jun 2021 –Jan 2022",
+                     duration="", role="", responsibilities=[])
+        response = router_json(dict(payload(), projects=[brief, *projects]))
+        expected = [p["project_title"] for p in projects] + ["Archive Index"]
+        for template in ("template1", "template2", "template3"):
+            with (
+                self.subTest(template=template),
+                TemporaryDirectory() as tmp,
+                patch("resume_automation_template1.extraction.call_coforge_ai_studio", return_value=response),
+                patch.object(extraction, "call_coforge_ai_studio", return_value=response),
+            ):
+                path, _ = render_document(".txt", source.encode(), Path(tmp), template_id=template)
+                doc = Document(path)
+                if template == "template1":
+                    tables = [t for t in doc.tables if t.cell(0, 0).text.startswith("Name of the Project/Organization")]
+                    self.assertEqual([t.cell(2, 3).text for t in tables], expected)
+                    lines = [line for t in tables for line in t._tbl.xpath(".//w:t/text()")]
+                else:
+                    lines = [p.text for p in doc.paragraphs]
+                    self.assertEqual([p.text for p in doc.paragraphs if p.style.name == "Coforge Project"],
+                                     [f"Project {i}: {name}" for i, name in enumerate(expected, 1)])
+                text = "\n".join(lines).replace("–", "-")
+                self.assertIn("Jun 2013 - Jul 2013", text)
+                self.assertIn("Jan 2010 - May 2010", text)
+                for duty in ("Automated order checks.", "Tested data migration.", "Checked account balances.",
+                             "Indexed exhibits."):
+                    self.assertEqual(text.count(duty), 1)
+
     def test_sparse_roles_in_other_sections_and_repeat_appointments(self):
         text = """## Earlier Employment
 Cashier | City Store

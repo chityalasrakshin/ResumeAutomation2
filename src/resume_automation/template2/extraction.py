@@ -21,7 +21,7 @@ from resume_automation_template1.extraction import (
     recover_project_metadata,
 )
 
-from ..experience import missing_entries
+from ..experience import consolidate_projects, missing_entries
 from .evidence.education import starts_qualification
 from .evidence.overviews import (
     NUMBERED_PROJECT,
@@ -551,7 +551,7 @@ def recover_experience(resume: CoforgeResumeSchema, source: SourceDocument, *, c
     pending = [project for project in additions if not project.project_title and project.responsibilities]
     if captions and pending:
         repair_titles(resume.model_copy(update={"projects": pending}), source)
-    resume.projects.extend(additions)
+    resume.projects = consolidate_projects(resume.projects, additions)
 
 
 def extract_source(source: SourceDocument) -> dict:
@@ -570,6 +570,7 @@ def extract_source(source: SourceDocument) -> dict:
                 hint += " Check the types of these fields: " + ", ".join(fields) + "."
         raw = call_coforge_ai_studio(hint + "\n\nResume evidence:\n" + evidence)
         resume = parse_gateway_resume(raw, source)
+    resume.projects = consolidate_projects(resume.projects)
     recover_project_metadata(resume, source)
     recover_listed_durations(resume.projects, source)
     repair_titles(resume, source)
