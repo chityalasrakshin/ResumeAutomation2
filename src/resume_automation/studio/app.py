@@ -2,6 +2,7 @@
 
 import os
 import secrets
+from functools import partial
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file
@@ -33,10 +34,11 @@ def create_app(settings: Settings | None = None) -> Flask:
     for layout in TEMPLATE_REGISTRY.values():
         card = layout.studio
         if card and card.asset_directory:
-            for name in (card.thumbnail, card.preview_pdf):
+            # Some Windows installations have no registered WebP media type.
+            for name, mime in ((card.thumbnail, "image/webp"), (card.preview_pdf, "application/pdf")):
                 if name and name not in app.view_functions:
                     app.add_url_rule("/assets/" + name, endpoint=name,
-                                     view_func=lambda path=card.asset_directory / name: send_file(path))
+                                     view_func=partial(send_file, card.asset_directory / name, mimetype=mime))
     app.config.update(MAX_CONTENT_LENGTH=settings.body_limit, MAX_FORM_PARTS=10)
     app.extensions["batch_store"] = store
 

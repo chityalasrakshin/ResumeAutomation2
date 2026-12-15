@@ -1,0 +1,109 @@
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+import pypdfium2 as pdfium
+from docx import Document
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+from resume_automation.cli import process
+from resume_automation.pipeline import build_graph
+from resume_automation.studio.app import create_app
+from resume_automation.studio.config import Settings
+from resume_automation.studio.worker import process_slot
+from resume_automation.template2.cli import _source_digest
+from resume_automation.template_registry import canonical_id
+
+from .test_pipeline import payload, router_json
+
+SOURCE = (
+    b"Test Candidate\nProfessional Summary\nBuilds tools.\nCertifications\nCertificate A\n"
+    b"Technical Skills\nLanguages: Python\nProject: Billing Platform\nClient: Org 3\n"
+    b"Role: Engineer\nResponsibilities:\n- Checked records.\n"
+    b"Key Achievements\nReceived a delivery award.\nEducation\nBachelor of Science"
+)
+
+
+class Template3Tests(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        data = payload()
+        data.update(projects=[dict(data["projects"][0], project_title="Billing Platform")],
+                    education=["Bachelor of Science"], achievements=["Received a delivery award."])
+        self.data = data
+
+    @patch("resume_automation.template2.preview.optional_preview", return_value=None)
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_same_extraction_and_sections_with_separate_sqlite_checkpoints(self, gateway, preview):
+        gateway.return_value = router_json(self.data)
+        path = self.root / "resume.txt"
+        path.write_bytes(SOURCE)
+        states, bodies = [], []
+        for selection in ("template2", "template3", "template_3"):
+            with SqliteSaver.from_conn_string(str(self.root / "checkpoints.sqlite")) as saver:
+                graph = build_graph(saver, output_dir=self.root, automatic=True, template_id=selection)
+                status = process(graph, path, template_id=selection)
+                key = _source_digest(path, canonical_id(selection))
+                state = graph.get_state({"configurable": {"thread_id": key}}).values
+                self.assertEqual(state["template_id"], canonical_id(selection))
+                self.assertEqual(status, "Generated " + state["output_docx_path"])
+                states.append(state)
+                doc = Document(state["output_docx_path"])
+                bodies.append([(p.style.name, p.text) for p in doc.paragraphs])
+        self.assertEqual(gateway.call_count, 2)
+        self.assertEqual(preview.call_count, 2)
+        self.assertEqual(gateway.call_args_list[0], gateway.call_args_list[1])
+        for field in ("extracted_data", "additional_details", "flagged_issues", "coverage_issues"):
+            self.assertEqual(states[0][field], states[1][field])
+        self.assertNotEqual(states[0]["output_docx_path"], states[1]["output_docx_path"])
+        self.assertEqual(states[1], states[2])
+        self.assertEqual(bodies[0], bodies[1])
+        self.assertEqual([text for style, text in bodies[1] if style == "Coforge Section"], [
+            "Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS",
+            "Project Details:", "KEY ACHIEVEMENTS", "Education:",
+        ])
+
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_studio_catalog_queue_and_multipage_delivery(self, gateway):
+        duties = [f"Validated account number {i}." for i in range(100)]
+        self.data["projects"][0]["responsibilities"] = duties
+        gateway.return_value = router_json(self.data)
+        app = create_app(replace(Settings.load(), directory=self.root))
+        client = app.test_client()
+        session = client.get("/api/session").json
+        self.assertEqual(session["defaultTemplateId"], "template1")
+        card = next(t for t in session["templates"] if t["id"] == "template3")
+        self.assertEqual((card["title"], card["minBatchSize"], card["maxBatchSize"]), ("Template 3", 1, 5))
+        for field, mime in (("thumbnail", "image/webp"), ("previewPdf", "application/pdf")):
+            with client.get(card[field]) as asset:
+                self.assertEqual(asset.mimetype, mime)
+                self.assertEqual(asset.status_code, 200)
+        source = SOURCE.replace(b"Checked records.", "\n- ".join(duties).encode())
+        submission = client.post("/api/batches", headers={"Idempotency-Key": str(uuid4())},
+                                 data={"template_id": "template3", "files": (BytesIO(source), "resume.txt")})
+        self.assertEqual(submission.status_code, 202)
+        store = app.extensions["batch_store"]
+        batch, lease = store.claim()
+        queued = store.source(batch, 1)
+        self.assertEqual((queued["template_id"], queued["source"]), ("template_3", source))
+        store.renew(batch, lease, 1)
+        process_slot(store, batch, lease, 1, self.root / "work")
+        self.assertIsNone(store.source(batch, 1)["source"])
+        result = client.get(submission.headers["Location"]).json
+        self.assertEqual((result["template_id"], result["state"]), ("template3", "complete"))
+        item = result["files"][0]
+        word = Document(BytesIO(client.get(item["download_url"]).data))
+        self.assertEqual(word.sections[0].first_page_header._element.xpath(".//w:t/text()"), ["Test Candidate"])
+        with pdfium.PdfDocument(client.get(item["preview_url"]).data) as pdf:
+            pages = [page.get_textpage().get_text_bounded() for page in pdf]
+        self.assertGreater(len(pages), 1)
+        self.assertIn("Test Candidate", pages[0])
+        self.assertIn(duties[-1], "".join(pages))
+        self.assertTrue(all("www.coforge.com" in page for page in pages))
+        self.assertTrue(all("Project Experience" in page and "Test Candidate" not in page for page in pages[1:]))

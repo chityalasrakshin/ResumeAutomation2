@@ -146,6 +146,8 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
             assert name in text, (i + 1, name, text[:75])
             if template == "Template 2":
                 assert "2024 Coforge" in text and "Professional Summary:" in text
+            if template == "Template 3":
+                assert "www.coforge.com" in text and "Professional Summary:" in text
             if len(pdf) > 1:
                 page.get_by_role("button", name="Next page").click()
                 expect(page.locator("#page-number")).to_contain_text("Page 2")
@@ -170,12 +172,10 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
             headings = [p.text for p in doc.paragraphs if p.style.name == "Coforge Section"]
             expected = ["Professional Summary:", "TECHNICAL SKILLS"]
             if facts(name)["projects"]:
-                expected.append("Projects Details:")
+                expected.append("Project Details:")
             assert headings == expected, headings
             assert any(SUMMARY in p.text for p in doc.paragraphs)
             assert len(doc.tables) == 0
-            if i == 4:
-                assert "Projects Details:" in headings
         with ZipFile(event.value.path()) as package:
             digest = sha256()
             for part in sorted(package.namelist()):
@@ -235,26 +235,32 @@ def run(live=False, screenshots=None, base_url=None):
             ).inner_text()
             baseline = verify_files(page)
             first = page.evaluate("sessionStorage.getItem('coforge.activeBatch')")
-            page.get_by_role("button", name="New batch").click()
-            page.locator("#picker").set_input_files(paths[:4])
-            page.get_by_role("radio", name=re.compile("Template 2")).check()
-            expect(page.locator("#convert")).to_be_enabled()
-            expect(page.locator("#layout-hint")).to_contain_text("1–5 resumes")
-            page.locator("#picker").set_input_files(paths[4:])
-            page.get_by_role("button", name="Preview the template").click()
-            expect(page.locator("#frame")).to_have_attribute("src", "/assets/template2-page.webp")
-            page.keyboard.press("Escape")
-            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")) as post:
-                page.locator("#convert").click()
-            second = post.value.json()["id"]
-            assert first != second
-            expect(page.locator("#slot-progress li")).to_have_count(5)
-            page.reload()
-            expect(page.locator("#stage-title")).to_have_text("Your resumes are ready", timeout=300_000)
-            converted = verify_files(page, template="Template 2")
-            assert all(baseline[n] != converted[n] for n in NAMES)
-            assert page.request.get("/api/batches/" + first).json()["template_id"] == "template1"
-            assert page.request.get("/api/batches/" + second).json()["template_id"] == "template2"
+            batches = {"template1": first}
+            previous = baseline
+            for number in (2, 3):
+                title, template_id = f"Template {number}", f"template{number}"
+                page.get_by_role("button", name="New batch").click()
+                page.locator("#picker").set_input_files(paths[:4])
+                page.get_by_role("radio", name=re.compile(title)).check()
+                expect(page.locator("#convert")).to_be_enabled()
+                expect(page.locator("#layout-hint")).to_contain_text("1–5 resumes")
+                page.locator("#picker").set_input_files(paths[4:])
+                if screenshots and number == 3:
+                    page.screenshot(path=screenshots / "template-selection.png", full_page=True)
+                page.get_by_role("button", name="Preview the template").click()
+                expect(page.locator("#frame")).to_have_attribute("src", f"/assets/{template_id}-page.webp")
+                page.keyboard.press("Escape")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")) as post:
+                    page.locator("#convert").click()
+                batches[template_id] = post.value.json()["id"]
+                expect(page.locator("#slot-progress li")).to_have_count(5)
+                page.reload()
+                expect(page.locator("#stage-title")).to_have_text("Your resumes are ready", timeout=300_000)
+                converted = verify_files(page, template=title)
+                assert all(previous[n] != converted[n] for n in NAMES)
+                previous = converted
+            for template_id, batch in batches.items():
+                assert page.request.get("/api/batches/" + batch).json()["template_id"] == template_id
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             if screenshots:
@@ -289,7 +295,7 @@ def run(live=False, screenshots=None, base_url=None):
                 expect(page.get_by_role("button", name="Choose files")).to_be_enabled()
             assert not errors, errors
             browser.close()
-    print("Passed both five-file layouts, template switching, refresh, per-file previews, Word and ZIP.")
+    print("Passed all three five-file layouts, template switching, refresh, per-file previews, Word and ZIP.")
 
 
 if __name__ == "__main__":
