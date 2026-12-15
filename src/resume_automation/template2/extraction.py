@@ -21,6 +21,7 @@ from resume_automation_template1.extraction import (
     recover_project_metadata,
 )
 
+from ..experience import missing_entries
 from .evidence.education import starts_qualification
 from .evidence.overviews import (
     NUMBERED_PROJECT,
@@ -316,7 +317,8 @@ def _read_pdf_text(path: Path) -> str:
 
 def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocument:
     try:
-        pdf_text = repair_native_pdf_bullet_wraps(_read_pdf_text(path))
+        native = _read_pdf_text(path)
+        pdf_text = repair_native_pdf_bullet_wraps(native)
     except pypdfium2.PdfiumError as exc:
         message = f"Docling could not download its model and local text extraction failed for {path.name}."
         raise ValueError(message) from exc
@@ -327,7 +329,7 @@ def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocum
         ) from model_error
     warning = ("Docling's layout model was unavailable; extracted the PDF text locally. "
                "Review the generated resume for layout-related omissions.")
-    return SourceDocument("", [warning], pdf_text)
+    return SourceDocument("", [warning], pdf_text, project_text=native)
 
 
 def load_source_with_docling(path: Path) -> SourceDocument:
@@ -376,7 +378,8 @@ def load_source_with_docling(path: Path) -> SourceDocument:
     pdf_text = ""
     if path.suffix.lower() == ".pdf":
         try:
-            pdf_text = repair_native_pdf_bullet_wraps(_read_pdf_text(path))
+            project_text = _read_pdf_text(path)
+            pdf_text = repair_native_pdf_bullet_wraps(project_text)
         except pypdfium2.PdfiumError:
             warnings.append("Could not read the PDF text layer to cross-check project metadata.")
     return SourceDocument(unescape(markdown), warnings, pdf_text, tables, project_text)
@@ -497,6 +500,15 @@ def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeS
     return resume
 
 
+def recover_experience(resume: CoforgeResumeSchema, source: SourceDocument, *, captions=False) -> None:
+    readings = (source.text, source.pdf_text, getattr(source, "project_text", ""))
+    additions = [ProjectBlock(**vars(entry)) for entry in missing_entries(resume.projects, readings)]
+    pending = [project for project in additions if not project.project_title and project.responsibilities]
+    if captions and pending:
+        repair_titles(resume.model_copy(update={"projects": pending}), source)
+    resume.projects.extend(additions)
+
+
 def extract_source(source: SourceDocument) -> dict:
     evidence = source.text
     if source.pdf_text.strip():
@@ -515,4 +527,5 @@ def extract_source(source: SourceDocument) -> dict:
         resume = parse_gateway_resume(raw, source)
     recover_project_metadata(resume, source)
     repair_titles(resume, source)
+    recover_experience(resume, source, captions=True)
     return resume.model_dump()

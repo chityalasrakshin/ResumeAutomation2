@@ -154,7 +154,14 @@ def configured_llm() -> CustomLLM:
 
 
 def call_coforge_ai_studio(markdown: str) -> str:
-    return configured_llm().invoke("Resume Markdown:\n" + markdown)
+    return configured_llm().invoke(
+        "Resume Markdown:\n" + markdown,
+        system=EXTRACTION_INSTRUCTIONS + """
+Include every distinct work assignment in projects, including additional, earlier, other,
+short and nontechnical experience under any heading. Keep entries even if only a role and
+organization are given. Leave unsupported fields empty. Do not repeat a parent job when
+its client projects already represent that work.""",
+    )
 
 
 class Captions(Contract):

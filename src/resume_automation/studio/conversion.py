@@ -4,10 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from resume_automation_template1.studio import conversion as original
 from resume_automation_template1.studio.conversion import render_preview as render_preview
 from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
 
+from .. import template1
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .uploads import BatchError
 
@@ -70,7 +70,7 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     """Publish one Word document and return its review warning count."""
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
-        return _convert_template1(original.render_document, suffix, content, folder, template, layout)
+        return _convert_template1(template1.render_document, suffix, content, folder, template, layout)
     return _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
 
 
@@ -78,7 +78,7 @@ def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPL
     """Publish one Word document with its PDF preview when available."""
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
-        return _convert_template1(original.convert, suffix, content, folder, template, layout)
+        return _convert_template1(template1.convert, suffix, content, folder, template, layout)
     document, warnings = _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
     if layout.evidence_mapper:
         return Result(document, document.with_suffix(".pdf"), warnings)

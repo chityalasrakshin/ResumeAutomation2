@@ -8,6 +8,7 @@ from .evidence.source_parser import ProjectInventory as ProjectInventory
 from .evidence.source_parser import numbered_client_fields as numbered_client_fields
 from .evidence.source_parser import source_line as source_line
 from .evidence.source_parser import source_resume
+from .extraction import extract_source, recover_experience
 from .schema import CoforgeResumeSchema
 from .validation import verify
 
@@ -15,6 +16,8 @@ from .validation import verify
 def prepare_extracted(source, extractor, *, additional_details=None):
     """Reconcile extracted data with source evidence and collect review warnings."""
     resume = CoforgeResumeSchema.model_validate(extractor(source))
+    if extractor is not extract_source:
+        recover_experience(resume, source)
     coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
     warnings = verify(resume, source, coverage)
     return resume, coverage, warnings

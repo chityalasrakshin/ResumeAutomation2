@@ -18,8 +18,6 @@ from .uploads import BatchError, batch_member_name, read_upload, require_batch_s
 
 
 def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
-    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
-        return original._convert_file(path, slot, root, template)
     with path.open("rb") as stream:
         upload = read_upload(path.name, stream, Settings.load().file_mb)
     folder = root / str(slot)

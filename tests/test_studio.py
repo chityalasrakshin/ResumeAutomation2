@@ -176,7 +176,7 @@ class BatchTests(unittest.TestCase):
 
     def test_preview_failure_keeps_generated_word_document(self):
         path = self.root / "coforge.docx"
-        with patch("resume_automation_template1.studio.conversion.render_document", return_value=(path, 2)), patch(
+        with patch("resume_automation.template1.render_document", return_value=(path, 2)), patch(
             "resume_automation_template1.studio.conversion.render_preview", side_effect=RuntimeError("render failed")
         ):
             result = convert(".pdf", b"pdf", self.root, self.settings.template)
