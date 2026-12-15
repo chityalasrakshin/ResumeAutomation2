@@ -157,6 +157,14 @@ class Store:
                 )
             ]
 
+    def is_pending(self, batch: str, slot: int) -> bool:
+        """Check a single slot after its conversion process exits."""
+        with self.connection() as db:
+            return db.execute(
+                "SELECT 1 FROM files WHERE batch=? AND slot=? AND error IS NULL AND document IS NULL",
+                (batch, slot),
+            ).fetchone() is not None
+
     def source(self, batch, slot):
         with self.connection() as db:
             return db.execute(

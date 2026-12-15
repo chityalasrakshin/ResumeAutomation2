@@ -2,6 +2,6 @@
 
 import sys
 
-from .template2 import project_metadata
+from .template2.evidence import project_metadata
 
 sys.modules[__name__] = project_metadata

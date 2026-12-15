@@ -1,9 +1,14 @@
 """Recover fields used by the universal Word layout from matched engagements."""
 
 import re
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from functools import cache
+from typing import Iterator
 
-from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, SECTION_END
-from .presentation import DATE_RANGE, display_duration
+from ..presentation import DATE_RANGE, display_duration
+from ..schema import ProjectBlock
+from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, SECTION_END, word_key
 from .section_evidence import dated_role, employment_periods
 
 
@@ -11,17 +16,56 @@ def _key(value):
     return " ".join(value.casefold().split())
 
 
-def _words(value):
-    return " ".join(re.findall(r"[^\W_]+", value.casefold()))
-
-
 def _title(value):
     heading = NUMBERED_PROJECT.match(value) or PROJECT_LABEL.match(value)
-    return _words(heading[1] if heading else value)
+    return word_key(heading[1] if heading else value)
 
 
 def _period(value):
-    return _words(display_duration(value) or value)
+    return word_key(display_duration(value) or value)
+
+
+def _unique_anchor(lines: list[str], anchor: str) -> int | None:
+    """Return the line index only when the anchor occurs on exactly one line."""
+    pattern = re.compile(r"(?<!\w)" + re.escape(anchor) + r"(?!\w)", re.I)
+    matches = (i for i, line in enumerate(lines) if pattern.search(line))
+    first = next(matches, None)
+    return first if next(matches, None) is None else None
+
+
+def project_blocks(projects: list[ProjectBlock], text: str) -> Iterator[str]:
+    """Locate engagements in a reading even when extracted projects are reordered."""
+    lines = [line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()]
+
+    @cache
+    def find_anchor(anchor: str) -> int | None:
+        return _unique_anchor(lines, anchor)
+
+    starts = []
+    for project in projects:
+        hits = []
+        for anchor in (project.organization_name, project.project_title):
+            if (anchor := anchor.strip()) and (hit := find_anchor(anchor)) is not None:
+                hits.append(hit)
+        start = min(hits) if hits else None
+        if start and project.role and lines[start - 1].casefold().startswith(project.role.casefold()):
+            start -= 1
+        starts.append(start)
+
+    start_counts = Counter(n for n in starts if n is not None)
+    boundaries = sorted([*start_counts, len(lines)])
+    for start in starts:
+        if start is None or start_counts[start] > 1:
+            yield ""
+            continue
+        end = boundaries[bisect_right(boundaries, start)]
+        block = []
+        for i in range(start, end):
+            line = lines[i]
+            if re.fullmatch(r"education(?:al qualifications?)?|certifications?|employment history", line, re.I):
+                break
+            block.append(line)
+        yield "\n".join(block)
 
 
 def _matches_numbered_client(project, entry):
@@ -29,21 +73,21 @@ def _matches_numbered_client(project, entry):
     if title and title == _title(entry.project_title):
         return True
     # The gateway can join a client with its slash qualifier or module label.
-    client = _words(entry.client)
+    client = word_key(entry.client)
     for name in (project.client, project.organization_name):
-        name = _words(re.split(r"[/|]", name, maxsplit=1)[0])
+        name = word_key(re.split(r"[/|]", name, maxsplit=1)[0])
         if name and name == client:
             return True
     if (project.duration and _period(project.duration) == _period(entry.duration)
-            and _words(entry.employer) in {_words(project.employer), _words(project.organization_name)}
+            and word_key(entry.employer) in {word_key(project.employer), word_key(project.organization_name)}
             and entry.employer):
         return True
     return _shares_responsibilities(project, entry)
 
 
 def _shares_responsibilities(project, entry):
-    duties = {_words(duty) for duty in entry.responsibilities}
-    return any(duty and duty in duties for duty in map(_words, project.responsibilities))
+    duties = {word_key(duty) for duty in entry.responsibilities}
+    return any(duty and duty in duties for duty in map(word_key, project.responsibilities))
 
 
 def reconcile_projects(resume, inventories):
@@ -106,16 +150,23 @@ def listed_project(block, title):
     return matches[0] if len(matches) == 1 else ""
 
 
-def _layout_blocks(projects, lines):
+def _layout_blocks(projects: list[ProjectBlock], lines: list[str]) -> Iterator[str | None]:
     """Bind labelled projects and dated roles before considering incidental mentions."""
     titles = {}
+    title_positions = defaultdict(list)
     roles = {}
     parents = {}
     parent = ""
+    projects_by_title = defaultdict(list)
+    employers = set()
+    for project in projects:
+        projects_by_title[_key(project.project_title)].append(project)
+        employers.update(_key(name) for name in (project.employer, project.organization_name) if name)
     for i, line in enumerate(lines):
         title = NUMBERED_PROJECT.match(line) or PROJECT_LABEL.match(line)
         if title:
             titles[i] = _key(title[1])
+            title_positions[titles[i]].append(i)
         elif SECTION_END.fullmatch(line) or line.casefold() == "experience":
             parent = ""
         elif DATE_RANGE.search(line) and ("|" in line or "\t" in line) and not re.match(
@@ -128,19 +179,14 @@ def _layout_blocks(projects, lines):
             else:
                 parent = ""
         elif line.count("|") == 1 and not line.startswith(("-", "•")):
-            parent = line if any(
-                _key(line.partition("|")[0]) == _key(name)
-                for project in projects for name in (project.employer, project.organization_name) if name
-            ) else ""
+            parent = line if _key(line.partition("|")[0]) in employers else ""
 
     # Client, employer, location and role are often printed directly above the
     # title. Include only header lines that match those fields in their entirety.
     starts = {}
     for i, title in titles.items():
         start = i
-        for project in projects:
-            if _key(project.project_title) != title:
-                continue
+        for project in projects_by_title.get(title, ()):
             metadata = {_key(value) for value in (
                 project.organization_name, project.client, project.employer, project.role,
                 ", ".join(filter(None, (project.employer, project.location))),
@@ -160,18 +206,19 @@ def _layout_blocks(projects, lines):
         if start and start - 1 in roles and dated_role(lines[start - 1].replace("\t", "|")):
             start -= 1
         starts[i] = start
+    parent_lines = set(parents.values())
     boundaries = sorted({*starts.values(), *roles, len(lines),
                          *(i for i, line in enumerate(lines) if SECTION_END.fullmatch(line)
-                           or line in parents.values())})
+                           or line in parent_lines)})
 
     def block(i):
         start = starts.get(i, i)
-        end = next(b for b in boundaries if b > start)
+        end = boundaries[bisect_right(boundaries, start)]
         return "\n".join(lines[start:end])
 
     for project in projects:
         title = _key(project.project_title)
-        hits = [i for i, name in titles.items() if name == title]
+        hits = title_positions.get(title, ())
         if len(hits) == 1:
             yield block(hits[0])
             continue
@@ -197,39 +244,52 @@ def _layout_blocks(projects, lines):
         yield winners[0] if len(winners) == 1 else ("" if winners else None)
 
 
-def _project_blocks(projects, text):
+def _project_blocks(projects: list[ProjectBlock], text: str) -> Iterator[str]:
     """Locate engagements independently in each reading, even when output is reordered."""
     lines = [line.replace("**", "").strip().strip("#| ") for line in text.splitlines() if line.strip()]
-    numbered = {i: match[1] for i, line in enumerate(lines) if (match := NUMBERED_PROJECT.match(line))}
+    exact_lines = defaultdict(list)
+    numbered_titles = defaultdict(list)
+    numbered_starts = []
+    for i, line in enumerate(lines):
+        exact_lines[line.casefold()].append(i)
+        if match := NUMBERED_PROJECT.match(line):
+            numbered_titles[match[1].casefold()].append(i)
+            numbered_starts.append(i)
+
+    @cache
+    def unique_anchor(anchor: str) -> int | None:
+        exact = exact_lines.get(anchor.casefold())
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+        return _unique_anchor(lines, anchor)
+
     starts = []
     for project in projects:
-        named = [i for i, title in numbered.items() if title.casefold() == project.project_title.casefold()]
+        named = numbered_titles.get(project.project_title.casefold(), ())
         if len(named) == 1:
             starts.append(named[0])
             continue
         hits = []
         for anchor in (project.organization_name, project.project_title):
-            if not anchor.strip():
-                continue
-            pattern = re.compile(r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", re.I)
-            exact = [i for i, line in enumerate(lines) if line.casefold() == anchor.strip().casefold()]
-            matches = exact or [i for i, line in enumerate(lines) if pattern.search(line)]
-            if len(matches) == 1:
-                hits.extend(matches)
+            if (anchor := anchor.strip()) and (hit := unique_anchor(anchor)) is not None:
+                hits.append(hit)
         start = min(hits) if hits else None
         if start and project.role and lines[start - 1].casefold().startswith(project.role.casefold()):
             start -= 1
         starts.append(start)
+    start_counts = Counter(n for n in starts if n is not None)
+    boundaries = sorted({*start_counts, *numbered_starts, len(lines)})
     for start, layout in zip(starts, _layout_blocks(projects, lines)):
         if layout is not None:
             yield layout
             continue
-        if start is None or starts.count(start) > 1:
+        if start is None or start_counts[start] > 1:
             yield ""
             continue
-        end = min((n for n in (*starts, *numbered) if n is not None and n > start), default=len(lines))
+        end = boundaries[bisect_right(boundaries, start)]
         block = []
-        for line in lines[start:end]:
+        for i in range(start, end):
+            line = lines[i]
             if SECTION_END.fullmatch(line):
                 break
             block.append(line)

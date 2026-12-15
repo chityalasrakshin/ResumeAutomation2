@@ -1,7 +1,9 @@
 import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+from resume_automation_template1.studio.config import executable as executable
+from resume_automation_template1.studio.config import positive
 
 from ..paths import MASTER_TEMPLATE, OUTPUT_DIR
 
@@ -12,22 +14,6 @@ FORMATS = TEXT_FORMATS | WRITER_FORMATS | {
     ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".gif",
 }
 MIB = 1024 * 1024
-
-
-def positive(name, default, maximum):
-    value = int(os.getenv(name, default))
-    if not 1 <= value <= maximum:
-        raise ValueError(f"{name} must be between 1 and {maximum}.")
-    return value
-
-
-def executable(setting, name, windows_path):
-    value = os.getenv(setting) or shutil.which(name)
-    if not value and os.name == "nt":
-        value = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / windows_path
-    if not value or not Path(value).is_file():
-        raise RuntimeError(f"Install {name} or set {setting} to its executable.")
-    return str(value)
 
 
 @dataclass(frozen=True)

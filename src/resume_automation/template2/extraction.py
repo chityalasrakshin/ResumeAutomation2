@@ -14,10 +14,24 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from pydantic import ValidationError
 
-from resume_automation_template1.extraction import invalid_title, project_blocks, recover_project_metadata
+from resume_automation_template1.extraction import (
+    _is_missing_huggingface_model,
+    invalid_title,
+    project_blocks,
+    recover_project_metadata,
+)
 
 from ..experience import missing_entries
-from .education import starts_qualification
+from .evidence.education import starts_qualification
+from .evidence.overviews import (
+    NUMBERED_PROJECT,
+    SECTION_END,
+    WORK_ITEMS,
+    Section,
+    word_sections,
+)
+from .evidence.section_evidence import repair_heading, section_heading
+from .evidence.skill_lists import is_skill_heading
 
 # Older integrations import the gateway and evidence helpers from this module.
 from .gateway import (  # noqa: F401
@@ -32,17 +46,8 @@ from .gateway import (  # noqa: F401
     request_captions,
 )
 from .mapping import EDUCATION, PROJECTS
-from .overviews import (
-    NUMBERED_PROJECT,
-    SECTION_END,
-    WORK_ITEMS,
-    Section,
-    word_sections,
-)
 from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, ProjectBlock, SkillCategory, split_skills
-from .section_evidence import repair_heading, section_heading
-from .skill_lists import is_skill_heading
 from .source import column_cut, page_order, positioned_lines
 
 SYSTEM = EXTRACTION_INSTRUCTIONS
@@ -239,20 +244,6 @@ def pdf_page_text(page, number, native=None):
             lines.append(line)
             previous = row
     return "\n".join(lines)
-
-
-def _is_missing_huggingface_model(error: Exception) -> bool:
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if (
-            type(current).__module__ == "huggingface_hub.errors"
-            and type(current).__name__ == "LocalEntryNotFoundError"
-        ):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
 
 
 def join_pdf_pages(pages: list[str]) -> str:

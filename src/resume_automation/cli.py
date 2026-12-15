@@ -50,7 +50,7 @@ def process(graph, path, approve_all=False, *, template_id=DEFAULT_TEMPLATE_ID):
     return process_universal(graph, path, approve_all, template_id=template_id)
 
 
-def main():
+def _argument_parser():
     parser = argparse.ArgumentParser(description="Generate or review Coforge resumes")
     parser.add_argument("--inputs", type=Path, default=INPUT_DIR,
                         help="Resume file or directory (default: local_data/incoming)")
@@ -65,6 +65,51 @@ def main():
     mode.add_argument("--approve-all", action="store_true",
                       help="Approve routine review flags. Detected source omissions require a corrected payload.")
     parser.add_argument("--corrected", type=Path, help="Reviewed resume payload JSON for --approve")
+    return parser
+
+
+def _convert_single(graph, files, args):
+    try:
+        status = process(graph, files[0], args.approve_all, template_id=args.template_id)
+        print(status)
+        return int(args.approve_all and status.startswith("Review "))
+    except Exception as exc:
+        print(f"Conversion failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+
+
+def _corrected_payload(path, pending, selected):
+    raw = path.read_text(encoding="utf-8-sig")
+    if "source_records" in pending:
+        return json.loads(raw)
+    if canonical_id(selected) == DEFAULT_TEMPLATE_ID:
+        return original_cli.CoforgeResumeSchema.model_validate_json(raw).model_dump()
+    from .template2.schema import CoforgeResumeSchema
+
+    return CoforgeResumeSchema.model_validate_json(raw).model_dump()
+
+
+def _review_thread(graph, config, args, parser, selected):
+    pending = graph.get_state(config).interrupts
+    if not pending:
+        parser.error("No pending review for this thread.")
+    if args.show:
+        print(json.dumps(pending[0].value, indent=2))
+        return 0
+
+    decision = {"approved": True}
+    if args.corrected:
+        decision["corrected_payload"] = _corrected_payload(args.corrected, pending[0].value, selected)
+    result = graph.invoke(Command(resume=decision), config)
+    if result.get("__interrupt__"):
+        print(json.dumps(result["__interrupt__"][0].value, indent=2))
+        return 1
+    print(result["output_docx_path"])
+    return 0
+
+
+def main():
+    parser = _argument_parser()
     args = parser.parse_args()
     if args.workers < 1 or (args.corrected and not args.approve):
         parser.error("Use positive --workers and use --corrected only with --approve.")
@@ -86,38 +131,9 @@ def main():
             if checkpoint:
                 selected = checkpoint["channel_values"].get("template_id", DEFAULT_TEMPLATE_ID)
         graph = build_graph(saver, args.template, args.output, automatic=not thread, template_id=selected)
-        if not thread:
-            try:
-                status = process(graph, files[0], args.approve_all, template_id=args.template_id)
-                print(status)
-                return int(args.approve_all and status.startswith("Review "))
-            except Exception as exc:
-                print(f"Conversion failed ({type(exc).__name__}).", file=sys.stderr)
-                return 1
-        config = {"configurable": {"thread_id": thread}}
-        pending = graph.get_state(config).interrupts
-        if not pending:
-            parser.error("No pending review for this thread.")
-        if args.show:
-            print(json.dumps(pending[0].value, indent=2))
-            return 0
-        decision = {"approved": True}
-        if args.corrected:
-            raw = args.corrected.read_text(encoding="utf-8-sig")
-            if "source_records" in pending[0].value:
-                decision["corrected_payload"] = json.loads(raw)
-            elif canonical_id(selected) == DEFAULT_TEMPLATE_ID:
-                decision["corrected_payload"] = original_cli.CoforgeResumeSchema.model_validate_json(raw).model_dump()
-            else:
-                from .template2.schema import CoforgeResumeSchema
-
-                decision["corrected_payload"] = CoforgeResumeSchema.model_validate_json(raw).model_dump()
-        result = graph.invoke(Command(resume=decision), config)
-        if result.get("__interrupt__"):
-            print(json.dumps(result["__interrupt__"][0].value, indent=2))
-            return 1
-        print(result["output_docx_path"])
-        return 0
+        if config is None:
+            return _convert_single(graph, files, args)
+        return _review_thread(graph, config, args, parser, selected)
 
 
 if __name__ == "__main__":

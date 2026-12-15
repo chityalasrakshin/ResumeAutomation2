@@ -1,7 +1,6 @@
 """Bounded upload validation. Client names are labels and never filesystem paths."""
 
 import logging
-import re
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -9,6 +8,10 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
+
+from resume_automation_template1.studio.uploads import batch_member_name as batch_member_name
+from resume_automation_template1.studio.uploads import decode_text, upload_label
+from resume_automation_template1.studio.uploads import fingerprint as fingerprint
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, get_template
 from .config import FORMATS, MAX_BATCH_SIZE, MIB, TEXT_FORMATS
@@ -27,33 +30,6 @@ class Upload:
     content: bytes
     error: str | None = None
     rejected_digest: bytes | None = None
-
-
-def batch_member_name(slot, filename, used):
-    key = filename.casefold()
-    if key in used:
-        return f"{slot}/{filename}"
-    used.add(key)
-    return filename
-
-
-def decode_text(content):
-    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
-        value = content.decode("utf-16")
-    else:
-        try:
-            value = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            value = content.decode("cp1252")
-    if re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f]", value):
-        raise ValueError("Binary data in text file.")
-    return value.replace("\f", "\n")
-
-
-def upload_label(name):
-    return re.sub(
-        r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", "", (name or "").replace("\\", "/").split("/")[-1]
-    ).strip()
 
 
 def read_upload(name, stream, file_mb):
@@ -139,11 +115,3 @@ def require_batch_size(items, template_id=None):
         raise BatchError(f"Select {rule} {card.min_files} resumes for a {card.title} batch.")
     if not 1 <= len(items) <= MAX_BATCH_SIZE:
         raise BatchError("Select one to five resumes for each batch.")
-
-
-def fingerprint(uploads):
-    digest = sha256()
-    for upload in uploads:
-        digest.update(sha256(upload.name.encode()).digest())
-        digest.update(upload.rejected_digest or sha256(upload.content).digest())
-    return digest.hexdigest()

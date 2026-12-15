@@ -2,8 +2,8 @@
 
 import re
 
-from .presentation import DATE_RANGE
-from .schema import SOFT_SKILLS, split_skills
+from ..presentation import DATE_RANGE
+from ..schema import SOFT_SKILLS, split_skills
 
 _SKILL_SECTION = re.compile(
     r"(?:(?:technical|technology|key|core|primary|secondary|professional|relevant|IT)\s+)*"
