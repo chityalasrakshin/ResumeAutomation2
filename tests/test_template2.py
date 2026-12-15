@@ -36,6 +36,7 @@ from resume_automation.template2.mapping import (
 from resume_automation.template2.render import write_document
 from resume_automation.template2.schema import CoforgeResumeSchema
 from resume_automation.template2.source import read_evidence
+from resume_automation.template2.sources import load_source
 from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
 from resume_automation_template1 import extraction as original_extraction
 from resume_automation_template1.studio import conversion as original_conversion
@@ -119,9 +120,22 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(mask("T-MOBILE"), "T-MOBILE")
         self.assertEqual(mask("SQL, GitHub Actions"), "SQL, GitHub Actions")
 
+    def test_searchable_pdf_with_blank_last_page_does_not_start_ocr(self):
+        original = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
+        extended = BytesIO()
+        with pdfium.PdfDocument(original) as pdf:
+            pdf.new_page(612, 792)
+            pdf.save(extended)
+        with patch("resume_automation.template2.sources.ocr") as recognize:
+            source = load_source(".pdf", extended.getvalue())
+            recognize.assert_not_called()
+        self.assertEqual(source.text.strip(), load_source(".pdf", original).text.strip())
+        self.assertEqual(source.warnings, [])
+
     def test_scan_routes_ocr_through_mapper(self):
         scan = BytesIO()
         sheet = Image.new("RGB", (100, 100), "white")
+        sheet.paste("black", (5, 10, 80, 16))
         sheet.save(scan, format="PDF", save_all=True, append_images=[sheet])
         with patch("resume_automation.studio.sources.ocr", side_effect=[
             "Morgan Example\nProjects\nProject: One\n- Tested releases.",
@@ -441,7 +455,6 @@ class PublicationTests(unittest.TestCase):
 
     def test_unheaded_intro_and_unpunctuated_word_paragraphs(self):
         from resume_automation.template2.preparation import prepare_resume
-        from resume_automation.template2.sources import load_source
 
         intro = ("Morgan Blake\nTechnical Lead\nBuilds integrations for\nbanking teams. Tests releases.\n"
                  "- Maintains APIs\n- Reviews changes\nSkills\nTools: Jira")
