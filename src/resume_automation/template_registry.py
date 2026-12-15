@@ -9,9 +9,11 @@ from resume_automation_template1.template_engine import populate_coforge_documen
 
 from .layouts import ResumeTemplate, StudioLayout
 from .template2.config import LAYOUT as UNIVERSAL_LAYOUT
+from .template3.config import LAYOUT as COFORGE_STATIONERY
 
 DEFAULT_TEMPLATE_ID = "template_1"
 TEMPLATE2_ID = "template_2"
+TEMPLATE3_ID = "template_3"
 
 TEMPLATE_REGISTRY = {
     DEFAULT_TEMPLATE_ID: ResumeTemplate(
@@ -28,6 +30,7 @@ TEMPLATE_REGISTRY = {
         ),
     ),
     TEMPLATE2_ID: UNIVERSAL_LAYOUT,
+    TEMPLATE3_ID: COFORGE_STATIONERY,
 }
 
 

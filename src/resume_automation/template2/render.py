@@ -86,6 +86,8 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         prototypes[key] = paragraph._p
         body.remove(paragraph._p)
 
+    # Continuation pages retain the selected master's static header.
+    continuation_text = doc.sections[0].header._element.xpath(".//w:t/text()")
     header = doc.sections[0].first_page_header._element
     name_node, = header.xpath(".//w:t[text()='[CANDIDATE NAME]']")
     name = word_text(mask(resume.full_name)).strip() or "Candidate Profile"
@@ -142,7 +144,7 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         layout = checked.sections[0]
         header_names = layout.first_page_header._element.xpath(".//w:t/text()")
         if (actual != expected or not layout.different_first_page_header_footer or header_names != [name]
-                or layout.header._element.xpath(".//w:t/text()")):
+                or layout.header._element.xpath(".//w:t/text()") != continuation_text):
             raise ValueError("The saved universal resume differs from the populated template.")
         staged.replace(target)
     finally:
