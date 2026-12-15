@@ -9,6 +9,7 @@ from resume_automation_template1.schema import CoforgeResumeSchema, ProjectBlock
 from resume_automation_template1.studio import conversion as original
 
 from .experience import consolidate_projects, missing_entries, work_heading
+from .template1_projects import reconcile_project_list
 
 _INSTRUCTIONS = (
     "Include every distinct work assignment as a project, including additional, other, earlier, "
@@ -31,6 +32,7 @@ def extract_source(source, extractor=None):
     if pending and extractor is None:
         repair_titles(resume.model_copy(update={"projects": pending}), source)
     resume.projects = consolidate_projects(resume.projects, additions)
+    reconcile_project_list(resume.projects, source, additions)
     return resume
 
 
