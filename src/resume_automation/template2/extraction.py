@@ -31,7 +31,7 @@ from .gateway import (  # noqa: F401
     configured_llm,
     request_captions,
 )
-from .mapping import EDUCATION
+from .mapping import EDUCATION, PROJECTS
 from .overviews import (
     NUMBERED_PROJECT,
     SECTION_END,
@@ -39,7 +39,7 @@ from .overviews import (
     Section,
     word_sections,
 )
-from .presentation import DATE_RANGE
+from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, ProjectBlock, SkillCategory, split_skills
 from .section_evidence import repair_heading, section_heading
 from .skill_lists import is_skill_heading
@@ -394,6 +394,51 @@ def load_source_with_docling(path: Path) -> SourceDocument:
     return SourceDocument(unescape(markdown), warnings, pdf_text, tables, project_text)
 
 
+def recover_listed_durations(projects: list[ProjectBlock], source: SourceDocument) -> None:
+    """Fill missing dates from unique 'client, role, period' rows in project lists."""
+    if all(DATE_RANGE.search(project.duration) for project in projects):
+        return
+
+    def key(client, role):
+        return tuple(" ".join(value.casefold().split()) for value in (client, role))
+
+    # Include dated projects when checking uniqueness. Two assignments can share a role.
+    assignments = {}
+    for project in projects:
+        identity = key(project.organization_name, project.role)
+        if all(identity):
+            assignments.setdefault(identity, []).append(project)
+
+    periods = {}
+    for text in (source.text, source.pdf_text):
+        in_projects = False
+        for raw in text.splitlines():
+            line = raw.replace("**", "").strip(" #*|\t")
+            label = line.rstrip(":")
+            if heading := section_heading(label):
+                in_projects = heading == PROJECTS
+                continue
+            if label.casefold() in ("project summary", "project list"):
+                in_projects = True
+                continue
+            if not in_projects:
+                continue
+            line = _PDF_NUMBER.sub(r"\2", _PDF_BULLET.sub(r"\1", line))
+            cells = re.split(r"[,|\t]", line)
+            if len(cells) != 3:
+                continue
+            client, role, period = cells
+            identity = key(client, role)
+            period = period.strip().rstrip(".")
+            if len(assignments.get(identity, ())) == 1 and DATE_RANGE.fullmatch(period):
+                periods.setdefault(identity, {}).setdefault(display_duration(period), period)
+
+    for identity, candidates in periods.items():
+        project = assignments[identity][0]
+        if len(candidates) == 1 and not DATE_RANGE.search(project.duration):
+            project.duration = next(iter(candidates.values()))
+
+
 def repair_titles(resume: CoforgeResumeSchema, source: SourceDocument) -> None:
     skills = {item.casefold() for items in resume.technical_skills.values() for item in items}
     pending = []
@@ -535,6 +580,7 @@ def extract_source(source: SourceDocument) -> dict:
         raw = call_coforge_ai_studio(hint + "\n\nResume evidence:\n" + evidence)
         resume = parse_gateway_resume(raw, source)
     recover_project_metadata(resume, source)
+    recover_listed_durations(resume.projects, source)
     repair_titles(resume, source)
     recover_experience(resume, source, captions=True)
     return resume.model_dump()

@@ -16,7 +16,10 @@ from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.cli import _source_digest
-from resume_automation.template_registry import canonical_id
+from resume_automation.template2.conversion import render_document
+from resume_automation.template2.extraction import SourceDocument, recover_listed_durations
+from resume_automation.template2.schema import ProjectBlock
+from resume_automation.template_registry import canonical_id, get_template
 
 from .test_pipeline import payload, router_json
 
@@ -37,6 +40,46 @@ class Template3Tests(TestCase):
         data.update(projects=[dict(data["projects"][0], project_title="Billing Platform")],
                     education=["Bachelor of Science"], achievements=["Received a delivery award."])
         self.data = data
+
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_project_list_recovers_missing_or_misspelled_period_in_both_layouts(self, gateway):
+        current = self.data["projects"][0]
+        self.data["projects"].append(dict(current, project_title="Mobile Platform",
+                                          organization_name="Org 2", duration="May 2024 to Jun 2024"))
+        source = (
+            "Test Candidate\nProjects\n"
+            "• Org 3, Engineer, 04/2026 to till date\n"
+            "• Org 2, Engineer, 01/2024 to 12/2024\n"
+            "Experience\nOrg 3 Apil 2026 to till date\nBilling Platform\nEngineer\n"
+            "Checked records.\nOrg 2\nMobile Platform\nEngineer\nChecked records."
+        )
+        for template in ("template2", "template3"):
+            for value in ("", "Apil 2026 to till date"):
+                with self.subTest(template=template, value=value):
+                    current["duration"] = value
+                    gateway.return_value = router_json(self.data)
+                    path, _ = render_document(".txt", source.encode(), self.root, get_template(template))
+                    dates = [p.text for p in Document(path).paragraphs if p.text.startswith("Duration:")]
+                    self.assertEqual(dates, ["Duration: Apr 2026 – Present", "Duration: May 2024 – Jun 2024"])
+        self.assertEqual(gateway.call_count, 4)
+
+    def test_project_list_requires_one_assignment_and_one_matching_period(self):
+        project = ProjectBlock(**dict(self.data["projects"][0], duration=""))
+        source = SourceDocument("Projects\n• Org 3, Engineer, 04/2026 to Present", [])
+        other = project.model_copy(update={"project_title": "Second", "duration": "May 2025 to Jun 2025"})
+        recover_listed_durations([project, other], source)
+        self.assertEqual(project.duration, "")
+        source.pdf_text = "Projects\n• Org 3, Engineer, May 2026 to Present"
+        recover_listed_durations([project], source)
+        self.assertEqual(project.duration, "")
+        source.text = "Projects\n• Org 3, Lead Engineer, Apr 2026 to Present\nEmployment History\n" \
+                      "• Org 3, Engineer, Apr 2026 to Present"
+        source.pdf_text = ""
+        recover_listed_durations([project], source)
+        self.assertEqual(project.duration, "")
+        source.pdf_text = "## Projects\n| Org 3 | Engineer | Apr 2026 to Present |"
+        recover_listed_durations([project], source)
+        self.assertEqual(project.duration, "Apr 2026 to Present")
 
     @patch("resume_automation.template2.preview.optional_preview", return_value=None)
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
