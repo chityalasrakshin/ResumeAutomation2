@@ -74,7 +74,25 @@ def project_entries(projects, additional_details):
     return entries
 
 
-def write_document(data, template_path, output_path, *, additional_details=(), project_heading=PROJECTS):
+def _prepare_bookmarks(body, header, keep_bookmarks):
+    if not keep_bookmarks:
+        # Word for the web displays template field markers as blue flags in Editing view.
+        for root in (body, header):
+            for mark in root.xpath(".//w:bookmarkStart | .//w:bookmarkEnd"):
+                mark.getparent().remove(mark)
+        return
+
+    # Repeated fields need distinct bookmark names and IDs in the universal layout.
+    last_id = max(map(int, header.xpath(".//w:bookmarkStart/@w:id")), default=0)
+    pairs = zip(body.xpath("w:p/w:bookmarkStart"), body.xpath("w:p/w:bookmarkEnd"), strict=True)
+    for bookmark_id, (start, end) in enumerate(pairs, last_id + 1):
+        start.set(qn("w:id"), str(bookmark_id))
+        end.set(qn("w:id"), str(bookmark_id))
+        start.set(qn("w:name"), f"{start.get(qn('w:name'))}_{bookmark_id}")
+
+
+def write_document(data, template_path, output_path, *, additional_details=(), project_heading=PROJECTS,
+                   keep_bookmarks=True):
     resume = display_resume(data)
     doc = Document(template_path)
     body = doc.element.body
@@ -94,18 +112,9 @@ def write_document(data, template_path, output_path, *, additional_details=(), p
     name_node.text = name
     doc.core_properties.title = name
     expected = []
-    bookmark_id = max(map(int, header.xpath(".//w:bookmarkStart/@w:id")), default=0)
 
     def emit(key, *parts):
-        nonlocal bookmark_id
         node = deepcopy(prototypes[key])
-        # Keep the master's run boundaries in Writer. Every cloned field needs
-        # its own bookmark pair, including repeated skills and contributions.
-        for start, end in zip(node.xpath("w:bookmarkStart"), node.xpath("w:bookmarkEnd"), strict=True):
-            bookmark_id += 1
-            start.set(qn("w:id"), str(bookmark_id))
-            end.set(qn("w:id"), str(bookmark_id))
-            start.set(qn("w:name"), f"{start.get(qn('w:name'))}_{bookmark_id}")
         body.sectPr.addprevious(node)
         paragraph = Paragraph(node, doc)
         if parts:
@@ -132,6 +141,7 @@ def write_document(data, template_path, output_path, *, additional_details=(), p
     section(project_heading, project_entries(resume.projects, additional_details))
     section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
     section("Education:", bullets("education_1", resume.education))
+    _prepare_bookmarks(body, header, keep_bookmarks)
 
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)

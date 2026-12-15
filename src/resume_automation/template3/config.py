@@ -15,6 +15,7 @@ def render(data, template_path, output_path, *, additional_details=()):
     return write_document(
         data, template_path, output_path, additional_details=additional_details,
         project_heading="Project Experience:",
+        keep_bookmarks=False,
     )
 
 

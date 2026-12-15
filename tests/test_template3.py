@@ -44,6 +44,7 @@ class Template3Tests(TestCase):
             corner = corners[0]
             self.assertEqual(len(corner.xpath(".//pic:pic")), 1)
             self.assertEqual(corner.find(qn("wp:positionH")).get("relativeFrom"), "page")
+            self.assertEqual(corner.find(qn("wp:positionV")).get("relativeFrom"), "page")
             left = int(corner.xpath("wp:positionH/wp:posOffset/text()")[0])
             extent = corner.find(qn("wp:extent"))
             self.assertGreaterEqual(left, 0)
@@ -191,6 +192,13 @@ class Template3Tests(TestCase):
         item = result["files"][0]
         word = Document(BytesIO(client.get(item["download_url"]).data))
         self.assert_corner_graphics_fit(word)
+        section = word.sections[0]
+        for root in (word.element.body, section.first_page_header._element, section.header._element):
+            self.assertFalse(root.xpath(".//w:bookmarkStart | .//w:bookmarkEnd"))
+        # The web editor can repeat a text box's cached page number on every page.
+        for footer in (section.first_page_footer, section.footer):
+            self.assertEqual(footer._element.xpath("w:p/w:r/w:instrText/text()"), ["PAGE"])
+            self.assertEqual(footer._element.xpath(".//w:t/text()"), ["www.coforge.com"])
         self.assertEqual(word.sections[0].first_page_header._element.xpath(".//w:t/text()"), ["Test Candidate"])
         self.assertFalse(word.sections[0].header._element.xpath(".//w:t/text()"))
         self.assertEqual([p.text for p in word.paragraphs].count("Project Experience:"), 1)
@@ -199,6 +207,7 @@ class Template3Tests(TestCase):
             for index, page in enumerate(pdf):
                 text = page.get_textpage()
                 pages.append(text.get_text_bounded())
+                self.assertEqual(text.get_text_bounded(left=540, top=45).strip(), str(index + 1))
                 if index:
                     # Body text now fills the space previously reserved for the running title.
                     self.assertTrue(text.get_text_bounded(bottom=page.get_height() - 100).strip())
