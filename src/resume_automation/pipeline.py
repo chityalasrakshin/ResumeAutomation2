@@ -18,6 +18,7 @@ class OrchestrationState(original.OrchestrationState, total=False):
 
     template_id: str
     output_pdf_path: str
+    master_digest: str
     additional_details: list[str]
     source_records: list[dict]
     reviewed_source_text: str

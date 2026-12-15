@@ -26,6 +26,7 @@ class OrchestrationState(TypedDict, total=False):
     validation_passed: bool
     output_docx_path: str
     output_pdf_path: str
+    master_digest: str
     source_records: list[dict]
     reviewed_source_text: str
     overviews_checked: bool
@@ -125,13 +126,15 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
         if layout.evidence_mapper:
             return publish_pair(layout, state["extracted_data"], output_folder)
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
+        master_digest = sha256(layout.master.read_bytes()).hexdigest()
         document = layout.write(data, output_folder, additional_details=state.get("additional_details", ()))
+        outputs = {"output_docx_path": str(document), "master_digest": master_digest}
         if layout.export_cli_pdf:
             from .preview import optional_preview
 
             preview = optional_preview(document, document.parent)
-            return {"output_docx_path": str(document), "output_pdf_path": str(preview) if preview else ""}
-        return {"output_docx_path": str(document)}
+            outputs["output_pdf_path"] = str(preview) if preview else ""
+        return outputs
 
     def first_node(state):
         if canonical_id(state.get("template_id", template_id)) != template_id:

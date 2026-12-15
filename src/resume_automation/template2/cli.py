@@ -37,6 +37,14 @@ def process(graph, path, approve_all=False, *, template_id=TEMPLATE2_ID):
         return _process_thread(graph, path, approve_all, digest, template_id)
 
 
+def _current_output(state, layout):
+    if not Path(state["output_docx_path"]).is_file():
+        return False
+    if layout.evidence_mapper:
+        return Path(state["output_pdf_path"]).is_file()
+    return state.get("master_digest") == sha256(layout.master.read_bytes()).hexdigest()
+
+
 def _process_thread(graph, path, approve_all, digest, template_id):
     config = {"configurable": {"thread_id": digest}}
     snapshot = graph.get_state(config)
@@ -56,11 +64,10 @@ def _process_thread(graph, path, approve_all, digest, template_id):
         result = {"__interrupt__": snapshot.interrupts}
     elif snapshot.next:
         result = graph.invoke(None, config)
-    elif (snapshot.values and Path(snapshot.values["output_docx_path"]).is_file()
-          and (not get_template(template_id).evidence_mapper or Path(snapshot.values["output_pdf_path"]).is_file())):
+    elif snapshot.values and _current_output(snapshot.values, get_template(template_id)):
         return f"Generated {snapshot.values['output_docx_path']}"
     elif snapshot.values:
-        # Re-render a removed output from the approved checkpoint.
+        # Re-render missing or outdated files without repeating extraction or review.
         graph.update_state(config, {"validation_passed": True}, as_node="review")
         result = graph.invoke(None, config)
     else:
