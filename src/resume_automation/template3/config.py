@@ -8,9 +8,20 @@ from ..template2.config import LAYOUT as UNIVERSAL_LAYOUT
 
 RESOURCES = Path(__file__).with_name("resources")
 
+
+def render(data, template_path, output_path, *, additional_details=()):
+    from ..template2.render import write_document
+
+    return write_document(
+        data, template_path, output_path, additional_details=additional_details,
+        project_heading="Project Experience:",
+    )
+
+
 LAYOUT = replace(
     UNIVERSAL_LAYOUT,
     master=RESOURCES / "template3.docx",
+    renderer=render,
     studio=StudioLayout(
         "template3",
         "Template 3",

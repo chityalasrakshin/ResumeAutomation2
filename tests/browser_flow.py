@@ -172,7 +172,7 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
             headings = [p.text for p in doc.paragraphs if p.style.name == "Coforge Section"]
             expected = ["Professional Summary:", "TECHNICAL SKILLS"]
             if facts(name)["projects"]:
-                expected.append("Project Details:")
+                expected.append("Project Experience:" if template == "Template 3" else "Project Details:")
             assert headings == expected, headings
             assert any(SUMMARY in p.text for p in doc.paragraphs)
             assert len(doc.tables) == 0

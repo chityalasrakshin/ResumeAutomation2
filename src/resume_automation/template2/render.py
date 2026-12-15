@@ -74,7 +74,7 @@ def project_entries(projects, additional_details):
     return entries
 
 
-def write_document(data, template_path, output_path, *, additional_details=()):
+def write_document(data, template_path, output_path, *, additional_details=(), project_heading=PROJECTS):
     resume = display_resume(data)
     doc = Document(template_path)
     body = doc.element.body
@@ -129,7 +129,7 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         if values:
             skill_entries.append(("skill_1_category", mask(category) or "Technical Skills", ": ", values))
     section("TECHNICAL SKILLS", skill_entries)
-    section(PROJECTS, project_entries(resume.projects, additional_details))
+    section(project_heading, project_entries(resume.projects, additional_details))
     section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
     section("Education:", bullets("education_1", resume.education))
 
