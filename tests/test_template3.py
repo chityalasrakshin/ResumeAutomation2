@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pypdfium2 as pdfium
 from docx import Document
+from docx.oxml.ns import qn
+from docx.shared import Pt
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from resume_automation.cli import process
@@ -19,7 +21,7 @@ from resume_automation.template2.cli import _source_digest
 from resume_automation.template2.conversion import render_document
 from resume_automation.template2.extraction import SourceDocument, recover_listed_durations
 from resume_automation.template2.schema import ProjectBlock
-from resume_automation.template_registry import canonical_id, get_template
+from resume_automation.template_registry import TEMPLATE_REGISTRY, canonical_id, get_template
 
 from .test_pipeline import payload, router_json
 
@@ -32,6 +34,26 @@ SOURCE = (
 
 
 class Template3Tests(TestCase):
+    def assert_corner_graphics_fit(self, word):
+        section = word.sections[0]
+        for header in (section.first_page_header, section.header):
+            # Word can move an off-page circle fully onto the page, displacing body text.
+            self.assertFalse(header._element.xpath(".//a:prstGeom[@prst='ellipse']"))
+            corners = header._element.xpath(".//wp:anchor[wp:positionV/wp:posOffset='0']")
+            self.assertEqual(len(corners), 1)
+            corner = corners[0]
+            self.assertEqual(len(corner.xpath(".//pic:pic")), 1)
+            self.assertEqual(corner.find(qn("wp:positionH")).get("relativeFrom"), "page")
+            left = int(corner.xpath("wp:positionH/wp:posOffset/text()")[0])
+            extent = corner.find(qn("wp:extent"))
+            self.assertGreaterEqual(left, 0)
+            self.assertLessEqual(left + int(extent.get("cx")), section.page_width)
+            self.assertLessEqual(int(extent.get("cy")), Pt(116))
+        self.assertTrue(section.header._element.xpath(".//wp:anchor/wp:wrapSquare"))
+
+    def test_corner_graphics_fit_inside_the_page(self):
+        self.assert_corner_graphics_fit(Document(get_template("template3").master))
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -80,6 +102,29 @@ class Template3Tests(TestCase):
         source.pdf_text = "## Projects\n| Org 3 | Engineer | Apr 2026 to Present |"
         recover_listed_durations([project], source)
         self.assertEqual(project.duration, "Apr 2026 to Present")
+
+    @patch("resume_automation.template2.preview.optional_preview", return_value=None)
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_replacing_master_refreshes_cached_export_without_reextracting(self, gateway, preview):
+        gateway.return_value = router_json(self.data)
+        path = self.root / "resume.txt"
+        path.write_bytes(SOURCE)
+        layout = get_template("template3")
+        master = self.root / "master.docx"
+        old = Document(layout.master)
+        old.sections[0].header._element.xpath(".//wp:positionV/wp:posOffset")[0].text = "-1200000"
+        old.save(master)
+        with patch.dict(TEMPLATE_REGISTRY, {canonical_id("template3"): replace(layout, master=master)}):
+            graph = build_graph(output_dir=self.root, automatic=True, template_id="template3")
+            status = process(graph, path, template_id="template3")
+            output = Path(status.removeprefix("Generated "))
+            self.assertTrue(output.is_file())
+            master.write_bytes(layout.master.read_bytes())
+            self.assertEqual(process(graph, path, template_id="template3"), status)
+            self.assert_corner_graphics_fit(Document(output))
+            self.assertEqual(process(graph, path, template_id="template3"), status)
+        gateway.assert_called_once()
+        self.assertEqual(preview.call_count, 2)
 
     @patch("resume_automation.template2.preview.optional_preview", return_value=None)
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
@@ -145,6 +190,7 @@ class Template3Tests(TestCase):
         self.assertEqual((result["template_id"], result["state"]), ("template3", "complete"))
         item = result["files"][0]
         word = Document(BytesIO(client.get(item["download_url"]).data))
+        self.assert_corner_graphics_fit(word)
         self.assertEqual(word.sections[0].first_page_header._element.xpath(".//w:t/text()"), ["Test Candidate"])
         self.assertFalse(word.sections[0].header._element.xpath(".//w:t/text()"))
         self.assertEqual([p.text for p in word.paragraphs].count("Project Experience:"), 1)
