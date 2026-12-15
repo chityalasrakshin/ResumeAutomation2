@@ -1,6 +1,6 @@
 """Select a complete template pipeline, including its review and checkpoint behavior."""
 
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -8,6 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from resume_automation_template1 import pipeline as original
 from resume_automation_template1.validation import verify as verify
 
+from . import template1
 from .paths import MASTER_TEMPLATE, OUTPUT_DIR
 from .template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 
@@ -32,7 +33,8 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
         get_template(selected)
         options = {"extractor": extractor} if extractor is not None else {}
         if selected == DEFAULT_TEMPLATE_ID:
-            return original.build_graph(saver, template_path or MASTER_TEMPLATE, output_dir, **options)
+            prepare = partial(template1.extract_source, extractor=extractor)
+            return original.build_graph(saver, template_path or MASTER_TEMPLATE, output_dir, extractor=prepare)
         from .template2.pipeline import build_graph as universal_graph
 
         return universal_graph(saver, output_dir=output_dir, template_id=selected, automatic=automatic, **options)

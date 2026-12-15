@@ -2,9 +2,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from resume_automation_template1.studio import conversion as original
 from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
 
+from .. import template1
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .uploads import BatchError
 
@@ -52,7 +52,7 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
         try:
-            return original.render_document(suffix, content, Path(folder), template or layout.master)
+            return template1.render_document(suffix, content, Path(folder), template or layout.master)
         except OriginalBatchError as exc:
             raise BatchError(str(exc), exc.status) from exc
     if layout.evidence_mapper:
@@ -67,7 +67,7 @@ def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPL
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
         try:
-            return original.convert(suffix, content, Path(folder), template or layout.master)
+            return template1.convert(suffix, content, Path(folder), template or layout.master)
         except OriginalBatchError as exc:
             raise BatchError(str(exc), exc.status) from exc
     document, warnings = render_document(suffix, content, folder, template, template_id=template_id,

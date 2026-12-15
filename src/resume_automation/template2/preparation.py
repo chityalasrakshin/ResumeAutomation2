@@ -3,9 +3,11 @@
 import re
 from dataclasses import dataclass, field
 
+from ..experience import employer_line, role_header, work_heading
 from ..studio.uploads import BatchError
 from .coverage import source_coverage
 from .education import education_entries
+from .extraction import extract_source, recover_experience
 from .mapping import (
     AWARDS,
     CERTS,
@@ -40,7 +42,6 @@ from .validation import verify
 
 _NAME_FIELD = re.compile(r"^(?:(?:full|consultant|candidate)\s+)?name\s*[:|]\s*([^|]+)", re.I)
 _PRIVATE_SECTION = re.compile(r"personal (?:details|information)|visa details|references?|declaration", re.I)
-_ADDITIONAL_EXPERIENCE = re.compile(r"additional (?:[\w&/-]+ )*experience", re.I)
 _NUMBERED_CLIENT = re.compile(r"^\d+[.)]?\s+client(?: name)?\s*[:|–—-]\s*(.+)", re.I)
 _CLIENT_PROJECT = re.compile(
     r"\b(?:conversion|development|implementation|migration|modernization|rollout|upgrade|testing)\b", re.I
@@ -57,7 +58,7 @@ class ProjectInventory:
 
 def source_line(raw):
     line = MARK.sub("", raw.replace("**", "").lstrip("# ")).lstrip("# ")
-    if "\t" in line and DATE_RANGE.search(line) and ROLE.search(line):
+    if "\t" in line and (DATE_RANGE.search(line) or ROLE.search(line)):
         line = re.sub(r"\t+", " | ", line)
     line = re.split(r"\b(?:e-?mail|phone|mobile|telephone|contact)\s*:", line, maxsplit=1, flags=re.I)[0]
     return mask(line).strip(" \uf0b7•|")
@@ -146,9 +147,11 @@ def source_resume(text, *, inventory=None):
         if _PRIVATE_SECTION.fullmatch(label.strip()):
             section, project, in_header = "private", None, False
             continue
-        if _ADDITIONAL_EXPERIENCE.fullmatch(label.strip()):
+        if label.casefold() in ("other", "other projects", "additional projects"):
             section, project, in_header = "other", None, False
             continue
+        if not heading and work_heading(label):
+            heading = JOBS
         title = project_heading(line)
         if section == "private" and not (heading or title):
             continue
@@ -174,7 +177,16 @@ def source_resume(text, *, inventory=None):
                     continue
                 line = suffix.strip()
                 title = project_heading(line)
+        if (section == JOBS and project and project.duration and not project.organization_name
+                and not project.responsibilities and not cleaned[index][1].endswith("- ")
+                and (organization := employer_line(line))):
+            project.organization_name = organization
+            continue
         header = dated_role(line)
+        if (not header and section not in (EDUCATION, CERTS, SKILLS)
+                and (entry := role_header(line, section in (JOBS, "other")))):
+            header = dict(role=entry.role, duration=entry.duration, employer=entry.organization_name,
+                          organization_name=entry.organization_name)
         if header:
             if not header["employer"]:
                 header["organization_name"] = header["employer"] = parent_employer
@@ -256,6 +268,8 @@ def source_resume(text, *, inventory=None):
 
 def prepare_extracted(source, extractor, *, additional_details=None):
     resume = CoforgeResumeSchema.model_validate(extractor(source))
+    if extractor is not extract_source:
+        recover_experience(resume, source)
     coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
     warnings = verify(resume, source, coverage)
     return resume, coverage, warnings

@@ -146,6 +146,8 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
     return SourceDocument(
         join_pdf_pages(pages) if preserve_layout else repair_native_pdf_bullet_wraps("\n\n".join(pages)),
         ["Review text recognized from scans."] if scanned else [],
+        # Preserve role headers that the narrative reader might join to a preceding bullet.
+        project_text="" if preserve_layout else "\n\n".join(pages),
     )
 
 
