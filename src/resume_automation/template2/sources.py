@@ -125,10 +125,15 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                         raise BatchError("A PDF page exceeds the rendering limit.")
                     bitmap = page.render(scale=2)
                     try:
-                        text = ocr(bitmap.to_pil()) or text
+                        image = bitmap.to_pil()
+                        # Word exports can end with a blank page. Only start the OCR
+                        # model when at least one channel contains visible variation.
+                        use_ocr = any(low != high for low, high in image.getextrema())
+                        if use_ocr:
+                            text = ocr(image) or text
+                            scanned = True
                     finally:
                         bitmap.close()
-                    scanned = True
                 if preserve_layout:
                     pages.append(_repair_pdf_bullet_wraps(text) if use_ocr
                                  else pdf_page_text(page, len(pages) + 1, text))
