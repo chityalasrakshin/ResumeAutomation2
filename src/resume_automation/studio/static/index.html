@@ -105,9 +105,7 @@
               </button>
             </div>
             <div id="processing" hidden>
-              <div class="loading-bar" role="progressbar" aria-label="Resume conversion in progress">
-                <div class="loading-bar-indicator"></div>
-              </div>
+              <progress class="loading-bar" id="batch-progress" aria-label="Resumes processed"></progress>
               <p id="progress-label" role="status"></p>
               <ol class="files" id="slot-progress" aria-label="Progress by file"></ol>
             </div>

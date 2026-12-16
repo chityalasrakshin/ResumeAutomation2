@@ -494,25 +494,17 @@ dd {
   font-size: 14px;
 }
 .loading-bar {
+  appearance: none;
+  width: 100%;
+  border: 0;
   height: 12px;
   overflow: hidden;
   border-radius: 999px;
   background: #dceaf3;
 }
-.loading-bar-indicator {
-  width: 40%;
-  height: 100%;
-  border-radius: inherit;
-  background: #168ac7;
-  animation: loading-slide 1.4s ease-in-out infinite;
-}
-@keyframes loading-slide {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(250%); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .loading-bar-indicator { animation: none; width: 100%; }
-}
+.loading-bar::-webkit-progress-bar { background: #dceaf3; }
+.loading-bar::-webkit-progress-value { background: #168ac7; }
+.loading-bar::-moz-progress-bar { background: #168ac7; }
 .editor [role="status"] {
   font-size: 14px;
 }

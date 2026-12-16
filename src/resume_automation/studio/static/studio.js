@@ -236,15 +236,19 @@ function resultRow(file) {
     item.append(view);
   }
 
+  item.append(downloadLink(file));
+  return item;
+}
+
+function downloadLink(file) {
   const download = document.createElement("a");
   download.className = "file-action";
   download.href = file.download_url;
-  download.download = file.filename;
+  download.download = file.filename || "";
   download.setAttribute("aria-label", "Download " + file.name);
   download.title = "Download Word document";
   download.append(icon("download"));
-  item.append(download);
-  return item;
+  return download;
 }
 
 function showResults(data) {
@@ -286,19 +290,30 @@ async function poll() {
     showStage(
       "processing",
       "Processing resumes",
-      "You can refresh this page while your batch is running.",
+      data.completed ? "You can download finished Word files while the rest of the batch runs." :
+        "You can refresh this page while your batch is running.",
     );
     count(data.completed, "Resumes converted", data.total);
+    byId("batch-progress").max = data.total;
+    byId("batch-progress").value = data.completed + data.failed;
     byId("progress-label").textContent =
       data.state === "queued"
         ? "Waiting for a conversion worker…"
         : (data.completed + data.failed) + " of " + data.total + " processed. " + data.failed + " failed.";
     const labels = { queued: "Queued", processing: "Converting…", complete: "Converted", failed: "Failed" };
-    byId("slot-progress").replaceChildren(...data.progress.map((slot) => {
-      const li = fileRow(slot.name, slot.error ? "Failed — " + slot.error : labels[slot.status]);
+    const list = byId("slot-progress");
+    data.progress.forEach((slot, index) => {
+      const detail = slot.error ? "Failed — " + slot.error :
+        slot.retrying ? "Retrying after an interruption…" : labels[slot.status];
+      // Keep completed links in place so polling never interrupts a click or keyboard focus.
+      const current = list.children[index];
+      if (current && current.querySelector("small").textContent === detail) return;
+      const li = fileRow(slot.name, detail);
       li.dataset.status = slot.status;
-      return li;
-    }));
+      if (slot.download_url) li.append(downloadLink(slot));
+      if (current) current.replaceWith(li);
+      else list.append(li);
+    });
     pollTimer = setTimeout(poll, 1200);
   } catch (error) {
     if (id !== activeBatchId) return;
@@ -341,6 +356,7 @@ function resetBatch() {
   rememberBatch(null);
   showLayout(config.defaultTemplateId);
   byId("slot-progress").replaceChildren();
+  byId("batch-progress").removeAttribute("value");
   byId("progress-label").textContent = "";
   byId("outputs").replaceChildren();
   byId("archive").removeAttribute("href");

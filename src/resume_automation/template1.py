@@ -10,6 +10,7 @@ from resume_automation_template1.studio import conversion as original
 
 from .experience import consolidate_projects, missing_entries, work_heading
 from .template1_projects import reconcile_project_list
+from .template1_sources import load_source
 
 _INSTRUCTIONS = (
     "Include every distinct work assignment as a project, including additional, other, earlier, "
@@ -37,7 +38,7 @@ def extract_source(source, extractor=None):
 
 
 def render_document(suffix, content, folder, template):
-    source = original.load_source(suffix, content)
+    source = load_source(suffix, content)
     # The pinned PDF reader can fold a new role into the previous responsibility.
     # Restore those boundaries from native lines without replacing OCR text.
     if suffix == ".pdf" and not source.warnings and any(

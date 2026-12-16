@@ -8,7 +8,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from resume_automation_template1.studio import directory as original
 from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
@@ -60,11 +59,6 @@ def _publish_slot(document, documents, slot, used):
 
 def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMPLATE_ID):
     template_id = canonical_id(template_id)
-    if template_id == DEFAULT_TEMPLATE_ID:
-        try:
-            return original.convert_directory(files, output, template, workers)
-        except OriginalBatchError as exc:
-            raise BatchError(str(exc), exc.status) from exc
     get_template(template_id)
     require_batch_size(files, template_id)
     output = Path(output)

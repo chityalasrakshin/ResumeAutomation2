@@ -226,6 +226,12 @@ def run(live=False, screenshots=None, base_url=None):
             page.get_by_role("button", name="Convert batch").click()
             expect(page.locator("#stage-title")).to_have_text("Processing resumes")
             page.reload()
+            if not live:
+                early = page.locator("#slot-progress li").first.get_by_role("link", name="Download")
+                expect(early).to_be_visible(timeout=150_000)
+                with page.expect_download() as event:
+                    early.click()
+                assert Document(event.value.path()).tables[0].cell(0, 0).text.strip() == NAMES[0]
             expect(page.locator("#stage-title")).to_have_text(
                 re.compile("^(Your resumes are ready|Some resumes are ready|No resumes were converted|Batch unavailable)$"),
                 timeout=1_200_000,

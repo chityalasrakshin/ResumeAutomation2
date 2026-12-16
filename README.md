@@ -76,6 +76,10 @@ For a pending single-file review, use `--show THREAD_ID` and `--approve THREAD_I
 
 Studio's default `serve` mode runs the web server and worker together. Separate `web` and `worker` modes use the same `STUDIO_DATA_DIR`. The repository root contains the Dockerfile and Render configuration.
 
+Each finished Word file is available to the submitting browser during processing. Previews and the ZIP become available when the batch finishes. The supervisor renews its reservation every 15 seconds. After a crash, a running worker can reclaim the unfinished files once the 45-second reservation expires. After three interrupted attempts on the same file, Studio marks it failed and moves on. Recovery requires the SQLite database to survive the restart. The Docker default is temporary storage at `/tmp/resume-studio`.
+
+On Linux with a finite cgroup v2 memory limit, Studio checks memory while a conversion runs. If the remaining headroom falls below 10% of the limit or 48 MiB, whichever is smaller, it stops the current conversion and retains any published Word document. A sudden memory spike can still interrupt the service.
+
 ## Configuration and local data
 
 | Settings | Purpose |
@@ -84,6 +88,7 @@ Studio's default `serve` mode runs the web server and worker together. Separate 
 | `TEMPLATE2_API_URL`, `TEMPLATE2_MODEL_NAME`, `TEMPLATE2_MAX_TOKENS`, `TEMPLATE2_SOFFICE_BIN` | Optional overrides shared by Templates 2 and 3 |
 | `RESUME_INPUT_DIR`, `RESUME_OUTPUT_DIR`, `RESUME_TEMPLATE_PATH`, `SOFFICE_BIN` | CLI paths, Template 1 Word master, and Writer executable |
 | `STUDIO_DATA_DIR`, `STUDIO_FILE_MB`, `STUDIO_MAX_BATCHES`, `STUDIO_JOB_SECONDS`, `STUDIO_RETENTION_HOURS` | SQLite/work directory, upload limit, queue capacity, job timeout, and result retention |
+| `STUDIO_OCR_ENGINE` | Studio and folder conversions use RapidOCR locally by default. Docker sets `tesseract` for English PDF scans and image uploads. This runs the installed Tesseract executable once per page. |
 | `STUDIO_HOST`, `STUDIO_PORT`, `STUDIO_SECURE_COOKIE`, `STUDIO_REQUIRE_AUTH`, `STUDIO_ACCESS_USER`, `STUDIO_ACCESS_PASSWORD` | Server address and access settings |
 
 All three templates send extracted resume text to the configured gateway. On Windows, the default application data directory is `%LOCALAPPDATA%\Coforge\ResumeStudio`. Studio stores uploads and results under `output\studio`, with a default result retention of 24 hours. Share `.env.example` with the source and keep `.env`, local Python environments, and resume data private.

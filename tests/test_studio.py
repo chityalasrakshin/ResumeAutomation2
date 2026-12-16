@@ -93,17 +93,23 @@ class BatchTests(unittest.TestCase):
             claims = list(pool.map(lambda _: self.store.claim(), range(5)))
         self.assertEqual(sum(claim is not None for claim in claims), 1)
 
-    def test_atomic_publication_access_control_and_expiry(self):
+    def test_completed_word_files_are_available_while_batch_runs(self):
         batch = self.post(["resume.pdf"] * 5).json["id"]
         url = f"/api/batches/{batch}"
         _, lease = self.store.claim()
-        for slot in range(1, 6):
-            self.assertEqual(self.client.get(url + "/files/1/download").status_code, 404)
-            self.assertNotIn("files", self.client.get(url).json)
-            self.store.save(batch, lease, slot, f"resume-{slot}.docx", b"document", b"%PDF-preview", 0)
-        self.assertEqual(len(self.client.get(url).json["files"]), 5)
         other = self.app.test_client()
         other.get("/api/session")
+        for slot in range(1, 6):
+            self.assertEqual(self.client.get(url + f"/files/{slot}/download").status_code, 404)
+            self.assertEqual(self.client.get(url + "/archive").status_code, 409)
+            self.assertNotIn("files", self.client.get(url).json)
+            self.store.save(batch, lease, slot, f"resume-{slot}.docx", b"document", b"%PDF-preview", 0)
+            if slot < 5:
+                link = self.client.get(url).json["progress"][slot - 1]["download_url"]
+                self.assertEqual(self.client.get(link).data, b"document")
+                self.assertEqual(other.get(link).status_code, 404)
+                self.assertEqual(self.client.get(url + "/files/1/preview").status_code, 404)
+        self.assertEqual(len(self.client.get(url).json["files"]), 5)
         for path in ("", "/archive", "/files/1/preview", "/files/1/download"):
             self.assertEqual(other.get(url + path).status_code, 404)
         self.assertEqual(self.client.get(url + "/files/1/preview").headers["Cache-Control"], "no-store")
@@ -183,7 +189,9 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result.document, path)
         self.assertIsNone(result.preview)
 
-    def test_timeout_and_crash_allow_later_slots_to_finish(self):
+    @patch("resume_automation.studio.worker.memory_limit", return_value=None)
+    def test_timeout_and_crash_allow_later_slots_to_finish(self, _limit):
+        self.store.settings = replace(self.settings, timeout=1)
         batch = self.store.submit("owner", "test", self.uploads[:3])
 
         def launch(command, **kwargs):
@@ -212,7 +220,9 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(result["files"][1]["preview"])
         self.assertTrue(result["files"][2]["preview"])
 
-    def test_template2_extraction_failures_are_reported_and_later_slots_finish(self):
+    @patch("resume_automation.studio.worker.memory_limit", return_value=None)
+    def test_template2_extraction_failures_are_reported_and_later_slots_finish(self, _limit):
+        self.store.settings = replace(self.settings, timeout=1)
         content = b"Test Candidate\nProfessional Summary\nChecked reports."
         files = [Upload("resume.txt", ".txt", content)] * 3
         batch = self.store.submit("owner", "gateway-failure", files, template_id="template2")

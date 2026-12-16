@@ -6,7 +6,9 @@ from PIL import ImageOps
 
 from resume_automation_template1.studio.ocr import restore_spaces
 
+from ..scan_engine import tesseract_text, uniform_image
 from ..studio.uploads import BatchError
+from .config import setting
 
 MAX_PIXELS = 25_000_000
 
@@ -19,10 +21,14 @@ def recognition_engine():
 
 
 def ocr(image):
-    import numpy as np
-
     if image.width * image.height > MAX_PIXELS:
         raise BatchError("An image exceeds the 25 megapixel limit.")
+    if uniform_image(image):
+        return ""
+    if setting("STUDIO_OCR_ENGINE") == "tesseract":
+        return tesseract_text(image)
+    import numpy as np
+
     pixels = np.asarray(ImageOps.exif_transpose(image).convert("RGB"))[:, :, ::-1].copy()
     engine = recognition_engine()
     results, _ = engine(pixels)

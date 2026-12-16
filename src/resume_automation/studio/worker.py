@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import traceback
+from pathlib import Path
 
 import requests
 from pydantic import ValidationError
@@ -16,12 +17,72 @@ from pydantic import ValidationError
 from ..extraction import GatewayOutputError, validation_paths
 from ..template2.gateway import GatewayOutputError as Template2GatewayOutputError
 from ..template_registry import get_template
-from .config import Settings
+from .config import MIB, Settings
 from .conversion import convert, published_document
-from .store import Store
+from .store import LEASE_SECONDS, Store
 from .uploads import BatchError
 
 log = logging.getLogger(__name__)
+CGROUP = Path("/sys/fs/cgroup")
+HEARTBEAT_SECONDS = LEASE_SECONDS / 3
+
+
+def memory_limit():
+    """Read a finite Linux container budget if cgroup v2 exposes one."""
+    try:
+        return int((CGROUP / "memory.max").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def low_memory(limit):
+    # Account for reclaimable file cache, especially LibreOffice binaries.
+    try:
+        used = int((CGROUP / "memory.current").read_text())
+        stats = dict(line.split() for line in (CGROUP / "memory.stat").read_text().splitlines())
+        working_set = used - int(stats["inactive_file"])
+        return working_set > limit - min(48 * MIB, limit // 10)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def stop_child(child):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, check=False)
+    else:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    child.wait()
+
+
+def supervise(child, store, batch, lease, slot):
+    limit = memory_limit()
+    interval = 0.25 if limit else HEARTBEAT_SECONDS
+    started = time.monotonic()
+    deadline = started + store.settings.timeout
+    heartbeat = started + HEARTBEAT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            child.wait(timeout=max(0, min(interval, remaining)))
+            return "The conversion worker stopped unexpectedly. Retry this file."
+        except subprocess.TimeoutExpired:
+            if remaining <= interval:
+                message = "This resume exceeded the time limit. Try a smaller or clearer document."
+                break
+        if limit and low_memory(limit):
+            message = "This file needs too much memory. Try a searchable PDF or a smaller scan."
+            break
+        if time.monotonic() >= heartbeat:
+            if not store.renew(batch, lease, slot):
+                message = "The worker lost its reservation for this file."
+                break
+            heartbeat = time.monotonic() + HEARTBEAT_SECONDS
+    log.warning("Stopping conversion batch=%s slot=%s reason=%s", batch, slot, message)
+    stop_child(child)
+    return message
 
 
 def process_slot(store, batch, lease, slot, folder):
@@ -73,26 +134,21 @@ def clean_scratch(store):
 
 
 def run_slot(store, batch, lease, slot, folder):
+    log.info("Starting conversion batch=%s slot=%s", batch, slot)
+    started = time.monotonic()
     child = subprocess.Popen(
         [sys.executable, "-m", "resume_automation.studio.worker", batch, lease, str(slot)],
         start_new_session=os.name != "nt",
         env={**os.environ, "STUDIO_DATA_DIR": str(store.settings.directory)},
     )
     try:
-        child.wait(timeout=store.settings.timeout)
-        if not store.is_pending(batch, slot):
-            return
-        message = "The conversion worker stopped unexpectedly. Retry this file."
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, check=False)
-        else:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        child.wait()
-        message = "This resume exceeded the time limit. Try a smaller or clearer document."
+        message = supervise(child, store, batch, lease, slot)
+    except Exception:
+        if child.poll() is None:
+            stop_child(child)
+        raise
+    log.info("Conversion exited batch=%s slot=%s elapsed=%.1fs exit_code=%s",
+             batch, slot, time.monotonic() - started, child.returncode)
 
     # The renderer atomically publishes this path only after checking the Word cells.
     # A timeout or native crash during preview rendering can still leave a usable DOCX.

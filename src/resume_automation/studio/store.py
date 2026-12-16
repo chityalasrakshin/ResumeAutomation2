@@ -8,6 +8,10 @@ from uuid import uuid4
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .uploads import BatchError, fingerprint, require_batch_size
 
+# The supervisor refreshes this while a slot runs. A killed supervisor must
+# not reserve a batch for the entire per-file conversion timeout.
+LEASE_SECONDS = 45
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -144,7 +148,7 @@ class Store:
             db.execute(
                 """UPDATE batches SET state='processing',active_slot=NULL,lease=?,lease_until=?,attempts=attempts+1,expires=NULL
                           WHERE id=?""",
-                (lease, now + self.settings.timeout + 15, batch),
+                (lease, now + LEASE_SECONDS, batch),
             )
             return batch, lease
 
@@ -175,8 +179,9 @@ class Store:
     def renew(self, batch, lease, slot):
         with self.connection(write=True) as db:
             return db.execute(
-                "UPDATE batches SET lease_until=?,active_slot=? WHERE id=? AND lease=?",
-                (time.time() + self.settings.timeout + 15, slot, batch, lease),
+                """UPDATE batches SET lease_until=?,active_slot=?,attempts=max(1,attempts)
+                   WHERE id=? AND lease=?""",
+                (time.time() + LEASE_SECONDS, slot, batch, lease),
             ).rowcount == 1
 
     def save(self, batch, lease, slot, filename, document, preview, warnings):
@@ -211,7 +216,7 @@ class Store:
         with self.connection() as db:
             db.execute("BEGIN")
             row = db.execute(
-                """SELECT state,error,template_id,active_slot FROM batches WHERE id=? AND owner=?
+                """SELECT state,error,template_id,active_slot,attempts FROM batches WHERE id=? AND owner=?
                                 AND (expires IS NULL OR expires>?)""",
                 (batch, owner, time.time()),
             ).fetchone()
@@ -228,9 +233,12 @@ class Store:
         card = get_template(row["template_id"]).studio
         result["template_id"] = card.public_id if card else row["template_id"]
         active_slot = result.pop("active_slot")
+        retrying = result.pop("attempts") > 1
         if row["state"] in ("queued", "processing"):
             result["progress"] = [
-                dict(slot=f["slot"], name=f["name"], error=f["error"], status=(
+                dict(slot=f["slot"], name=f["name"], error=f["error"],
+                     download_url=f"/api/batches/{batch}/files/{f['slot']}/download" if f["done"] else None,
+                     retrying=retrying and f["slot"] == active_slot, status=(
                     "failed" if f["error"] else "complete" if f["done"] else
                     "processing" if f["slot"] == active_slot else "queued"
                 )) for f in files
@@ -253,9 +261,10 @@ class Store:
         with self.connection() as db:
             row = db.execute(
                 f"""SELECT output_name,{column} FROM files JOIN batches ON batches.id=files.batch
-                              WHERE batch=? AND owner=? AND slot=? AND state IN ('complete','partial') AND expires>?
+                              WHERE batch=? AND owner=? AND slot=?
+                              AND ((state IN ('complete','partial') AND expires>?) OR (state='processing' AND ?))
                               AND {column} IS NOT NULL""",
-                (batch, owner, slot, time.time()),
+                (batch, owner, slot, time.time(), not preview),
             ).fetchone()
         if row is None:
             raise BatchError("This file is unavailable.", 404)
