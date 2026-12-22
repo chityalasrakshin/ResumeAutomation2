@@ -40,9 +40,12 @@ extend-exclude = ["src/resume_automation_template1"]  # Verbatim reference check
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.setuptools.package-data]
-resume_automation = ["studio/static/*", "template2/resources/*", "template3/resources/*"]
-resume_automation_template1 = ["resources/*.docx", "studio/static/*"]
+"resume_automation.studio" = ["static/*"]
+"resume_automation.templates.template1" = ["resources/*"]
+"resume_automation.templates.template2" = ["resources/*"]
+"resume_automation.templates.template3" = ["resources/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["resume_automation*"]
+include = ["resume_automation", "resume_automation.*"]
+namespaces = false

@@ -13,14 +13,8 @@ from docx import Document
 from langgraph.types import Command
 from PIL import Image
 
-from resume_automation.pipeline import _legacy_graph, build_graph
-from resume_automation.studio.app import create_app
-from resume_automation.studio.config import Settings
-from resume_automation.studio.conversion import render_document
-from resume_automation.studio.worker import process_slot
-from resume_automation.template2.extraction import SourceDocument, extract_source
-from resume_automation.template2.gateway import configured_llm
-from resume_automation.template2.mapping import (
+from resume_automation.compat.universal.extraction import SourceDocument, extract_source
+from resume_automation.compat.universal.mapping import (
     AWARDS,
     CERTS,
     EDUCATION,
@@ -32,13 +26,17 @@ from resume_automation.template2.mapping import (
     map_resume,
     mask,
 )
-from resume_automation.template2.render import write_document
-from resume_automation.template2.schema import CoforgeResumeSchema
-from resume_automation.template2.source import read_evidence
-from resume_automation.template2.sources import load_source
-from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
+from resume_automation.compat.universal.schema import CoforgeResumeSchema
+from resume_automation.core.gateway import configured_llm
+from resume_automation.core.pipeline import _legacy_graph, build_graph
+from resume_automation.core.source import read_evidence
+from resume_automation.core.sources import load_source
+from resume_automation.studio.app import create_app
+from resume_automation.studio.config import Settings
+from resume_automation.studio.conversion import render_document
+from resume_automation.studio.worker import process_slot
+from resume_automation.templates.registry import TEMPLATE_REGISTRY, get_template
 from resume_automation_template1 import extraction as original_extraction
-from resume_automation_template1.studio import conversion as original_conversion
 
 from .canonical_fixtures import canonical_json, canonical_payload, isolate_cache
 from .test_pipeline import payload, router_json
@@ -126,7 +124,7 @@ class MappingTests(unittest.TestCase):
         with pdfium.PdfDocument(original) as pdf:
             pdf.new_page(612, 792)
             pdf.save(extended)
-        with patch("resume_automation.template2.sources.ocr") as recognize:
+        with patch("resume_automation.core.sources.ocr") as recognize:
             source = load_source(".pdf", extended.getvalue())
             recognize.assert_not_called()
         self.assertEqual(source.text.strip(), load_source(".pdf", original).text.strip())
@@ -137,7 +135,7 @@ class MappingTests(unittest.TestCase):
         sheet = Image.new("RGB", (100, 100), "white")
         sheet.paste("black", (5, 10, 80, 16))
         sheet.save(scan, format="PDF", save_all=True, append_images=[sheet])
-        with patch("resume_automation.studio.sources.ocr", side_effect=[
+        with patch("resume_automation.core.sources.ocr", side_effect=[
             "Morgan Example\nProjects\nProject: One\n- Tested releases.",
             "Project: Two\n- Tested releases.",
         ]):
@@ -146,7 +144,7 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(sum(i.text == "Tested releases." for i in scanned.sections[PROJECTS]), 2)
         image = BytesIO()
         Image.new("RGB", (100, 100), "white").save(image, format="PNG")
-        with patch("resume_automation.studio.sources.ocr", return_value="Morgan Example\nEducation\nBSc"):
+        with patch("resume_automation.core.sources.ocr", return_value="Morgan Example\nEducation\nBSc"):
             data = map_resume(read_evidence(".png", image.getvalue()))
         self.assertEqual(list(data.sections), [EDUCATION])
         self.assertEqual(filename(data), "Morgan Example.docx")
@@ -192,27 +190,24 @@ class PublicationTests(unittest.TestCase):
         isolate_cache(self)
 
     def assert_studio_extraction_matches_template_one(self, suffix, content, gateway):
-        with TemporaryDirectory() as tmp, patch.object(
-            original_conversion, "populate_coforge_document", wraps=original_conversion.populate_coforge_document
-        ) as tables, patch("resume_automation.template2.render.write_document", wraps=write_document) as universal:
-            first, first_warnings = render_document(suffix, content, Path(tmp) / "first", template_id="template1")
-            second, second_warnings = render_document(suffix, content, Path(tmp) / "second", template_id="template2")
-            self.assertTrue(first.is_file() and second.is_file())
-            gateway.assert_called_once()
-            self.assertEqual(first_warnings, second_warnings)
-            expected = tables.call_args.args[0].model_dump()
-            actual = universal.call_args.args[0].model_dump(exclude={"employment_history"})
-            actual["projects"] = [{k: project[k] for k in original_extraction.schema["$defs"]["ProjectBlock"]["properties"]}
-                                  for project in actual["projects"]]
-            for parent, projected, original in zip(universal.call_args.args[0].projects, actual["projects"], expected["projects"]):
-                if parent.sub_projects:
-                    for child in parent.sub_projects:
-                        self.assertTrue(any(child.title in line for line in original["responsibilities"]))
-                    projected["responsibilities"] = original["responsibilities"]
-            self.assertEqual(expected, actual)
-            self.assertEqual(tables.call_args.kwargs["additional_details"], universal.call_args.kwargs["additional_details"])
+        from resume_automation.templates.renderer import write_canonical
 
-    @patch("resume_automation.canonical.request_json")
+        with TemporaryDirectory() as tmp, patch(
+            "resume_automation.templates.renderer.write_canonical", wraps=write_canonical
+        ) as renderer:
+            warnings = []
+            for template in ("template1", "template2", "template3"):
+                path, count = render_document(suffix, content, Path(tmp) / template, template_id=template)
+                self.assertTrue(path.is_file())
+                warnings.append(count)
+            gateway.assert_called_once()
+            self.assertEqual(len(set(warnings)), 1)
+            calls = renderer.call_args_list
+            self.assertEqual([call.kwargs["table"] for call in calls], [True, False, False])
+            self.assertEqual(calls[0].args[0], calls[1].args[0])
+            self.assertEqual(calls[1].args[0], calls[2].args[0])
+
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_across_all_resume_sections(self, gateway):
         source = (
             "Test Candidate\ncandidate@example.org\n555-0102\nTotal Experience: 8 years\n"
@@ -231,7 +226,7 @@ class PublicationTests(unittest.TestCase):
         gateway.return_value = canonical_json(data)
         self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_project_keeps_its_dated_role_header_above_the_title(self, gateway):
         source = (
             "Test Candidate\nProfessional Experience\n"
@@ -277,7 +272,7 @@ class PublicationTests(unittest.TestCase):
         doc.save(source)
         model = dict(payload(), full_name="Taylor Example", projects=[], email=None, phone=None,
                      certifications=[], technical_skills={}, profile_summary=[], education=[" | ".join(expected)])
-        with patch("resume_automation.canonical.request_json",
+        with patch("resume_automation.core.extractor.request_json",
                    return_value=canonical_json(model)) as gateway:
             self.assert_studio_extraction_matches_template_one(".docx", source.getvalue(), gateway)
 
@@ -351,7 +346,7 @@ class PublicationTests(unittest.TestCase):
             self.assertIn(duty, lines[start:start + 10])
         self.assertEqual(lines.count("Reviewed warehouse inventory."), 2)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_structured_conversion_formats_template_one_project_fields(self, gateway):
         source = (
             "Test Candidate\nProject Experience\nProject: Inventory Audit\n"
@@ -374,8 +369,8 @@ class PublicationTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
             lines = [p.text for p in Document(word).paragraphs]
-        self.assertEqual(lines[lines.index("Project Details:"):lines.index("Education:")], [
-            "Project Details:", "Project 1: ", "Employer: Delivery Systems", "Client: Contoso",
+        self.assertEqual(lines[lines.index("Project Experience:"):lines.index("Education:")], [
+            "Project Experience:", "Project 1", "Employer: Delivery Systems", "Client: Contoso",
             "Duration: Apr 2024 – Present", "Role: Test Manager",
             "Project Description: An upgrade to the retail platform.", "Key Contributions:",
             "Verified upgrade compatibility.", "Tested order processing.",
@@ -440,7 +435,7 @@ class PublicationTests(unittest.TestCase):
             self.assertFalse(paragraph._p.xpath(".//w:br"))
 
     def test_unheaded_intro_and_unpunctuated_word_paragraphs(self):
-        from resume_automation.template2.preparation import prepare_resume
+        from resume_automation.compat.universal.preparation import prepare_resume
 
         intro = ("Morgan Blake\nTechnical Lead\nBuilds integrations for\nbanking teams. Tests releases.\n"
                  "- Maintains APIs\n- Reviews changes\nSkills\nTools: Jira")
@@ -496,7 +491,7 @@ class PublicationTests(unittest.TestCase):
                 "Role: Developer", "Project Description: ", "Key Contributions:", "Built the integration.",
                 "KEY ACHIEVEMENTS", "Won the delivery award.",
                 "Education:", "Bachelor of Science"])
-        with patch("resume_automation.canonical.request_json",
+        with patch("resume_automation.core.extractor.request_json",
                    return_value=canonical_json(wrong)) as gateway:
             self.assert_studio_extraction_matches_template_one(".pdf", source, gateway)
 
@@ -564,18 +559,18 @@ class PublicationTests(unittest.TestCase):
                     f"Project {number}: {title}", "Client: ", f"Duration: {period}", f"Role: {project['role']}",
                     f"Project Description: {title} overview.", "Key Contributions:", f"Built {title}.", f"Tested {title}.",
                 ])
-        with patch("resume_automation.canonical.request_json",
+        with patch("resume_automation.core.extractor.request_json",
                    return_value=canonical_json(wrong)) as gateway:
             self.assert_studio_extraction_matches_template_one(".docx", upload.getvalue(), gateway)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_warning_policy_for_unverified_summary(self, gateway):
         source = b"Test Candidate\nProfessional Summary\nBuilds tools.\n"
         data = dict(payload(), email=None, phone=None, certifications=[], technical_skills={}, projects=[])
         gateway.return_value = canonical_json(dict(data, profile_summary=["Invented claim."]))
         self.assert_studio_extraction_matches_template_one(".txt", source, gateway)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_combined_domain_never_blocks_or_contaminates_template_two(self, gateway):
         description = "Bank Data Services exchanged Anti Money Laundering (AML) reports."
         duty = "Checked AML/CTF obligations and AUSTRAC/Regulatory requirements."
@@ -600,7 +595,7 @@ class PublicationTests(unittest.TestCase):
             self.assertNotIn("Domain:", text)
         self.assertEqual(gateway.call_count, 1)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_for_dated_roles_and_skills(self, gateway):
         doc = Document()
         for line in ("Taylor Example", "Load, performance, and scalability testing.", "REST and SOAP API testing.",
@@ -624,7 +619,7 @@ class PublicationTests(unittest.TestCase):
         gateway.return_value = canonical_json(data)
         self.assert_studio_extraction_matches_template_one(".docx", source.getvalue(), gateway)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_for_projects_under_a_dated_role(self, gateway):
         source = ("Taylor Example\nEngineer | Provider | Jan 2020 – Dec 2022\n- Client: Shop Ltd\n"
                   "Projects:\n- Billing – Replace the ledger\n- Claims – Migrate old records\n"
@@ -640,7 +635,7 @@ class PublicationTests(unittest.TestCase):
                                                 technical_skills={}))
         self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_for_repeated_client_and_year_only_dates(self, gateway):
         source = ("Taylor Example\nExample Bank\nProject: First | Role: Test Lead\nDuration: Year 2019-2020\n"
                   "Project Responsibilities:\n- Built the first suite.\nExample Bank\n"
@@ -655,7 +650,7 @@ class PublicationTests(unittest.TestCase):
         self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
     def test_project_summary_prefers_detail_and_keeps_distinct_assignments(self):
-        from resume_automation.template2.preparation import prepare_resume
+        from resume_automation.compat.universal.preparation import prepare_resume
 
         text = """Test Candidate
 Project Summary
@@ -685,7 +680,7 @@ Project: Billing Jan 2020 - Sep 2020"""
                 self.assertEqual(resume.projects[1].duration, "Jan 2020 - Sep 2020")
 
     def test_source_only_employment_summary_keeps_unrelated_work(self):
-        from resume_automation.template2.preparation import prepare_source_only
+        from resume_automation.compat.universal.preparation import prepare_source_only
 
         text = """Test Candidate
 Employment Summary
@@ -708,9 +703,9 @@ Organisation: Example Bank
         ])
         self.assertEqual(resume.projects[2].responsibilities, ["Assisted the lead developer."])
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_matches_template_one_for_numbered_projects(self, gateway):
-        from resume_automation.template2.extraction import _repair_pdf_bullet_wraps
+        from resume_automation.compat.universal.extraction import _repair_pdf_bullet_wraps
 
         raw = ("Taylor Example\nEmployment History\nProvider | Jan 2020 - Present\n"
                "PROJECT 1 – Older\nOrganization: Provider\nRole: Engineer\nDuration: Jan 2021 - Dec 2021\n"
@@ -737,7 +732,7 @@ Organisation: Example Bank
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
         data = dict(payload(), email=None, phone=None, profile_summary=[], certifications=[],
                     technical_skills={}, projects=[project])
-        with TemporaryDirectory() as tmp, patch("resume_automation.resume_cache.request_resume",
+        with TemporaryDirectory() as tmp, patch("resume_automation.core.cache.request_resume",
                                                 return_value=canonical_payload(data)):
             root = Path(tmp)
             document, warnings = render_document(".txt", source.encode(), root, template_id="template2")
@@ -750,7 +745,7 @@ Organisation: Example Bank
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
             self.assertTrue(graph.invoke({"file_path": str(path), "template_id": "template2"}, config)["__interrupt__"])
-            with patch("resume_automation.template2.preview.optional_preview", return_value=None):
+            with patch("resume_automation.templates.preview.optional_preview", return_value=None):
                 approved = graph.invoke(Command(resume={"approved": True}), config)
             self.assertTrue(Path(approved["output_docx_path"]).is_file())
 
@@ -763,8 +758,8 @@ Organisation: Example Bank
         )])
         with (
             TemporaryDirectory() as tmp,
-            patch("resume_automation.template2.sources.read_pdf", return_value=SourceDocument(source, [])),
-            patch("resume_automation.resume_cache.request_resume", return_value=canonical_payload(data)),
+            patch("resume_automation.core.sources.read_pdf", return_value=SourceDocument(source, [])),
+            patch("resume_automation.core.cache.request_resume", return_value=canonical_payload(data)),
         ):
             path, _ = render_document(".pdf", b"%PDF-1.7", Path(tmp), template_id="template2")
             document = Document(path)
@@ -875,14 +870,14 @@ Organisation: Example Bank
                   "Roles & Responsibilities:\n- Built the staging tables.\n"
                   "Project Deliverables:\n- Delivered the release checklist.\n"
                   "Key Contributions:\n- Validated the migration.")
-        with patch("resume_automation.canonical.request_json",
+        with patch("resume_automation.core.extractor.request_json",
                    return_value=canonical_json(data)) as gateway:
             self.assert_studio_extraction_matches_template_one(".txt", source.encode(), gateway)
 
     def test_one_through_five_deliver_word_files_even_without_pdf(self):
-        with TemporaryDirectory() as tmp, patch("resume_automation.resume_cache.request_resume",
+        with TemporaryDirectory() as tmp, patch("resume_automation.core.cache.request_resume",
                                                return_value=canonical_payload(dict(payload(), projects=[], email=None, phone=None, profile_summary=[], certifications=[]))), patch(
-                "resume_automation.template2.preview.render_preview", side_effect=RuntimeError):
+                "resume_automation.templates.preview.render_preview", side_effect=RuntimeError):
             app = create_app(replace(Settings.load(), directory=Path(tmp)))
             client = app.test_client()
             card = next(t for t in client.get("/api/session").json["templates"] if t["id"] == "template2")
@@ -902,9 +897,9 @@ Organisation: Example Bank
                     self.assertEqual(status["completed"], count)
                     for item in status["files"]:
                         word = Document(BytesIO(client.get(item["download_url"]).data))
-                        self.assertIn("TECHNICAL SKILLS", [p.text for p in word.paragraphs])
+                        self.assertIn("Technical Skills:", [p.text for p in word.paragraphs])
 
-    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.universal.extraction.call_coforge_ai_studio")
     def test_distributed_skills_and_project_metadata(self, gateway):
         data = payload()
         data["projects"] = [dict(data["projects"][0], project_title="Warehouse Migration")]
@@ -952,7 +947,7 @@ Organisation: Example Bank
                 store.renew(batch, lease, 2)
                 self.assertEqual([r["status"] for r in client.get(url).json["progress"]],
                                  ["failed", "processing"])
-                with patch("resume_automation.resume_cache.request_resume", return_value=canonical_payload(dict(
+                with patch("resume_automation.core.cache.request_resume", return_value=canonical_payload(dict(
                         payload(), full_name="Example Candidate", projects=[], certifications=[], profile_summary=[],
                         technical_skills={}, education=["Bachelor of Science"], email=None, phone=None))):
                     process_slot(store, batch, lease, 2, Path(tmp))

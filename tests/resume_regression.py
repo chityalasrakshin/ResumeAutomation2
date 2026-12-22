@@ -17,13 +17,13 @@ import pypdfium2 as pdfium
 from docx import Document
 from dotenv import load_dotenv
 
-from resume_automation.canonical import request_json
-from resume_automation.canonical_docx import write_canonical
-from resume_automation.canonical_validation import dates, skill_key
-from resume_automation.resume_cache import cached_resume
+from resume_automation.compat.table.presentation import project_date_key
+from resume_automation.core.cache import cached_resume
+from resume_automation.core.extractor import request_json
+from resume_automation.core.sources import load_source
+from resume_automation.core.validation import dates, skill_key
 from resume_automation.studio.conversion import convert
-from resume_automation.template2.sources import load_source
-from resume_automation_template1.presentation import project_date_key
+from resume_automation.templates.renderer import write_canonical
 
 EMPLOYERS = (
     "DX1 / DevOps1",
@@ -289,7 +289,8 @@ def expected_units(r, table):
 def audit_pdf(docpath, sheets, r, table):
     failures = []
     doc = Document(docpath)
-    bodies = [re.sub(r"www\.coforge\.com\s*\d+", "", s, flags=re.I) for s in sheets]
+    footer = r"(?m)^(?:www\.coforge\.com\s*\d+|\u00a9 2024 Coforge\. All rights reserved\. \d+ \| Page)\s*$"
+    bodies = [re.sub(footer, "", s, flags=re.I) for s in sheets]
     normalized = [compact(s) for s in bodies]
     all_text = "".join(normalized)
     xml_text = compact("".join(doc.element.body.xpath(".//w:t/text()")))
@@ -300,6 +301,9 @@ def audit_pdf(docpath, sheets, r, table):
     facts = [
         r.candidate_name,
         *r.summary,
+        r.total_experience,
+        *r.languages,
+        *r.additional_info,
         *r.education,
         *r.certifications,
         *r.achievements,
@@ -393,7 +397,7 @@ def main():
                 content = path.read_bytes()
                 row["gateway"] = "recorded" if args.responses else "live"
                 row["input_sha256"] = sha256(content).hexdigest()
-                with patch("resume_automation.canonical.request_json", side_effect=gateway) as extract:
+                with patch("resume_automation.core.extractor.request_json", side_effect=gateway) as extract:
                     r, issues = cached_resume(".pdf", content)
                 extract.assert_called_once()
                 row["extraction_issues"] = issues
@@ -407,16 +411,16 @@ def main():
                 source = load_source(".pdf", content, preserve_layout=True).text
                 row["failures"].extend(audit_source(r, source))
                 row["failures"].extend(source_inventory(path, source, r))
-                for label, template in [("T1", "template1"), ("T3", "template3")]:
+                for label, template in [("T1", "template1"), ("T2", "template2"), ("T3", "template3")]:
                     try:
                         folder = args.run / day / path.stem / label
                         folder.mkdir(parents=True, exist_ok=False)
-                        (baseline,) = (args.root / "Outputs" / day / label).glob(
-                            path.stem.split("_")[0].split()[0][:3] + "*.pdf"
-                        )
-                        row["before"][label] = len(pages(baseline))
+                        baselines = args.root / "Outputs" / day / label
+                        if baselines.is_dir():
+                            (baseline,) = baselines.glob(path.stem.split("_")[0].split()[0][:3] + "*.pdf")
+                            row["before"][label] = len(pages(baseline))
                         with patch(
-                            "resume_automation.canonical_docx.write_canonical", wraps=write_canonical
+                            "resume_automation.templates.renderer.write_canonical", wraps=write_canonical
                         ) as render:
                             result = convert(".pdf", content, folder, template_id=template)
                         render.assert_called_once()
@@ -437,9 +441,9 @@ def main():
                 day, path.stem, row["before"], row["after"], "FAIL" if row["failures"] else "PASS", flush=True
             )
             (args.run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    print("Batch | Resume | T1 before -> after | T3 before -> after | Result")
+    print("Batch | Resume | T1 before -> after | T2 before -> after | T3 before -> after | Result")
     for row in report:
-        counts = [f"{row['before'].get(t, '?')} -> {row['after'].get(t, '?')}" for t in ("T1", "T3")]
+        counts = [f"{row['before'].get(t, '?')} -> {row['after'].get(t, '?')}" for t in ("T1", "T2", "T3")]
         print(row["batch"], row["resume"], *counts, "FAIL" if row["failures"] else "PASS", sep=" | ")
     return int(any(r["failures"] for r in report))
 

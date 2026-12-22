@@ -3,9 +3,11 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
+import resume_automation
 import resume_automation_template1
-from resume_automation.template2 import extraction as universal_extraction
-from resume_automation.template2.gateway import configured_llm as universal_llm
+from resume_automation.compat.universal import extraction as universal_extraction
+from resume_automation.core.gateway import configured_llm as universal_llm
+from resume_automation.templates.registry import TEMPLATE_REGISTRY
 from resume_automation_template1 import extraction as original_extraction
 from resume_automation_template1.extraction import configured_llm as original_llm
 
@@ -13,6 +15,24 @@ from .test_pipeline import payload, router_json
 
 
 class TemplateIsolationTests(TestCase):
+    def test_active_package_owns_runtime_code_and_preview_assets(self):
+        root = Path(resume_automation.__file__).parent.resolve()
+        for module in root.rglob("*.py"):
+            self.assertNotIn("resume_automation_template1", module.read_text(encoding="utf-8"), module)
+        for template in TEMPLATE_REGISTRY.values():
+            assets = template.studio.asset_directory
+            self.assertTrue(assets.resolve().is_relative_to(root / "templates"))
+            for name in (template.studio.thumbnail, template.studio.preview_pdf):
+                self.assertTrue((assets / name).is_file())
+
+    def test_table_master_and_previews_match_the_reference(self):
+        reference = Path(resume_automation_template1.__file__).parent
+        bundled = TEMPLATE_REGISTRY["template_1"].studio.asset_directory
+        for original in (reference / "resources/master_template.docx",
+                         reference / "studio/static/template-page.webp",
+                         reference / "studio/static/template-preview.pdf"):
+            self.assertEqual((bundled / original.name).read_bytes(), original.read_bytes())
+
     def test_template_one_snapshot_matches_9172635(self):
         # Digest of relative filenames and original Git blobs from commit
         # 9172635058d5bddeac66fbb8093c12ef8c077e09; works in shallow checkouts.

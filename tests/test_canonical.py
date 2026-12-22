@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 from docx import Document
 
-from resume_automation.canonical import Project, Resume, clean_text
-from resume_automation.canonical_validation import verify_resume
-from resume_automation.resume_cache import cached_resume, save_review
+from resume_automation.core.cache import cached_resume, save_review
+from resume_automation.core.cleaning import clean_text
+from resume_automation.core.schema import Project, Resume
+from resume_automation.core.sources import load_source
+from resume_automation.core.validation import verify_resume
 from resume_automation.studio.conversion import render_document
-from resume_automation.template2.sources import load_source
 
 from .canonical_fixtures import isolate_cache
 
@@ -40,20 +41,22 @@ class CanonicalTests(TestCase):
         isolate_cache(self)
 
     def test_sparse_canonical_projects_and_pagination(self):
-        from resume_automation.template_registry import get_template
+        from resume_automation.templates.registry import get_template
 
-        data = resume(skills={"Languages": ["SQL", "Python"]}, projects=[
+        data = resume(skills={"Languages": ["SQL", "Python"]}, languages=["French"],
+                      additional_info=["Available in June"], total_experience="5 years", projects=[
             Project(employer="Example Ltd", role="senior QA engineer",
                     responsibilities=["• - Reviewed releases."],
                     sub_projects=[dict(title="Billing", client="Example Bank")]),
         ]).model_dump()
         with TemporaryDirectory() as tmp:
-            for name in ("template1", "template3"):
+            for name in ("template1", "template2", "template3"):
                 document = Document(get_template(name).write(data, Path(tmp) / name))
                 body = document.element.body
                 text = "\n".join(body.xpath(".//w:t/text()"))
                 for fact in ("SQL, Python", "Senior QA Engineer", "Reviewed releases.",
-                             "Example Ltd", "Example Bank", "Billing"):
+                             "Example Ltd", "Example Bank", "Billing", "French", "Available in June",
+                             "5 years", "Total Experience", "Additional Information"):
                     self.assertEqual(text.count(fact), 1)
                 for label in ("Description", "Achievements", "Certifications", "Project 1:"):
                     self.assertNotIn(label, text)
@@ -61,6 +64,12 @@ class CanonicalTests(TestCase):
                 if name == "template1":
                     self.assertFalse(body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]"))
                 else:
+                    self.assertFalse(body.xpath(".//w:bookmarkStart | .//w:bookmarkEnd"))
+                    header = document.sections[0].first_page_header._element
+                    self.assertEqual(header.xpath(".//w:t/text()"), ["Taylor Example"])
+                    skill = next(p for p in document.paragraphs if p.text == "Languages: SQL, Python")
+                    self.assertEqual([r.text for r in skill.runs], ["Languages", ": ", "SQL, Python"])
+                    self.assertTrue(skill.runs[0].bold)
                     labels = [p for p in document.paragraphs if p.text in ("Project 1", "Key Contributions:")]
                     self.assertEqual(len(labels), 2)
                     self.assertTrue(all(p.paragraph_format.keep_with_next for p in labels))
@@ -178,8 +187,8 @@ class CanonicalTests(TestCase):
         )
         with (
             TemporaryDirectory() as tmp,
-            patch("resume_automation.resume_cache.load_source", wraps=load_source) as parse,
-            patch("resume_automation.resume_cache.request_resume", return_value=result) as extract,
+            patch("resume_automation.core.cache.load_source", wraps=load_source) as parse,
+            patch("resume_automation.core.cache.request_resume", return_value=result) as extract,
         ):
             with ThreadPoolExecutor(max_workers=3) as pool:
                 entries = list(
@@ -247,7 +256,7 @@ class CanonicalTests(TestCase):
         upload = BytesIO()
         doc.save(upload)
         with patch(
-            "resume_automation.resume_cache.request_resume",
+            "resume_automation.core.cache.request_resume",
             return_value=resume(projects=[Project(role="Engineer", employer="VML", sub_projects=children)]),
         ):
             data, _ = cached_resume(".docx", upload.getvalue())
@@ -257,7 +266,7 @@ class CanonicalTests(TestCase):
     def test_review_is_shared_and_stale_correction_is_rejected(self):
         content = b"Taylor Example\nUses Python and SQL."
         with patch(
-            "resume_automation.resume_cache.request_resume",
+            "resume_automation.core.cache.request_resume",
             return_value=resume(skills={"Languages": ["SQL"]}),
         ) as extract:
             original, _ = cached_resume(".txt", content)
@@ -273,7 +282,7 @@ class CanonicalTests(TestCase):
     def test_failed_extraction_is_retryable(self):
         content = b"Taylor Example\nSkills\nTools: Python"
         with patch(
-            "resume_automation.resume_cache.request_resume", side_effect=[ValueError(), resume()]
+            "resume_automation.core.cache.request_resume", side_effect=[ValueError(), resume()]
         ) as extract:
             with self.assertRaises(ValueError):
                 cached_resume(".txt", content)

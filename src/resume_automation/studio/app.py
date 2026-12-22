@@ -8,13 +8,13 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
-from ..template_registry import TEMPLATE_REGISTRY
-from .api.routes import COOKIE as COOKIE
-from .api.routes import DOCX as DOCX
-from .api.routes import register_routes
-from .config import Settings
-from .store import Store
-from .uploads import BatchError
+from resume_automation.studio.api.routes import COOKIE as COOKIE
+from resume_automation.studio.api.routes import DOCX as DOCX
+from resume_automation.studio.api.routes import register_routes
+from resume_automation.studio.config import Settings
+from resume_automation.studio.store import Store
+from resume_automation.studio.uploads import BatchError
+from resume_automation.templates.registry import TEMPLATE_REGISTRY
 
 STATIC = Path(__file__).with_name("static")
 

@@ -18,12 +18,12 @@ from docx import Document
 from PIL import Image
 from requests import HTTPError
 
+from resume_automation.core.office import writer_export
+from resume_automation.core.sources import load_source
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import MIB, Settings
 from resume_automation.studio.conversion import convert, render_document
 from resume_automation.studio.directory import convert_directory
-from resume_automation.studio.office import writer_export
-from resume_automation.studio.sources import load_source
 from resume_automation.studio.store import Store
 from resume_automation.studio.uploads import BatchError, Upload, read_upload
 from resume_automation.studio.worker import process_slot, run_once
@@ -185,8 +185,8 @@ class BatchTests(unittest.TestCase):
 
     def test_preview_failure_keeps_generated_word_document(self):
         path = self.root / "coforge.docx"
-        with patch("resume_automation.template1.render_document", return_value=(path, 2)), patch(
-            "resume_automation_template1.studio.conversion.render_preview", side_effect=RuntimeError("render failed")
+        with patch("resume_automation.templates.template1.render.render_document", return_value=(path, 2)), patch(
+            "resume_automation.templates.template1.render.render_preview", side_effect=RuntimeError("render failed")
         ):
             result = convert(".pdf", b"pdf", self.root, self.settings.template)
         self.assertEqual(result.document, path)
@@ -249,7 +249,7 @@ class BatchTests(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
             "resume_automation.studio.worker.os.killpg", create=True
         ), patch("resume_automation.studio.conversion.optional_preview", return_value=None), patch(
-            "resume_automation.resume_cache.request_resume", side_effect=[HTTPError(), canonical_payload(extracted)]
+            "resume_automation.core.cache.request_resume", side_effect=[HTTPError(), canonical_payload(extracted)]
         ):
             self.assertTrue(run_once(self.store))
         self.assertEqual(runs, ["1", "2", "3"])
@@ -347,12 +347,12 @@ class BatchTests(unittest.TestCase):
             Image.new("RGB", (15, 20)).save(stream, format=fmt)
             upload = read_upload("sample." + ext, BytesIO(stream.getvalue()), 1)
             self.assertEqual(upload.suffix, "." + ext)
-            with patch("resume_automation.studio.sources.ocr", return_value="Readable image"):
+            with patch("resume_automation.core.sources.ocr", return_value="Readable image"):
                 self.assertEqual(load_source(upload.suffix, upload.content).text, "Readable image")
         stream = BytesIO()
         image = Image.new("RGB", (20, 30))
         image.save(stream, format="TIFF", save_all=True, append_images=[image.copy()])
-        with patch("resume_automation.studio.sources.ocr", side_effect=["First", "Second"]):
+        with patch("resume_automation.core.sources.ocr", side_effect=["First", "Second"]):
             self.assertEqual(load_source(".tiff", stream.getvalue()).text, "First\n\nSecond")
 
     def test_additional_document_formats_reach_the_readers(self):
@@ -375,8 +375,8 @@ class BatchTests(unittest.TestCase):
             read_upload("binary.txt", BytesIO(b"bad\x00file"), 1)
 
     def test_numbered_pdf_project_headings_and_version_numbers(self):
-        from resume_automation.extraction import _repair_pdf_bullet_wraps
-        from resume_automation.overviews import sections
+        from resume_automation.compat.table.extraction import _repair_pdf_bullet_wraps
+        from resume_automation.compat.table.overviews import sections
 
         text = _repair_pdf_bullet_wraps(
             "1. Platform upgrade\nTechnologies & Tools: SDK\n4.0.8.5\nProject Description: First engagement\n"
@@ -387,7 +387,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([r.overview for r in sections(text) if r.overview],
                          ["First engagement continued here.", "Second engagement."])
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_unassigned_project_passages_survive_studio_publication(self, gateway):
 
         from tests.gateway import facts
@@ -399,8 +399,8 @@ class BatchTests(unittest.TestCase):
         path, warnings = render_document(".txt", source, self.root, self.settings.template)
         self.assertGreater(warnings, 0)
         extra = Document(path).tables[-1]
-        self.assertEqual(extra.cell(0, 0).text, "Additional Project Details")
-        self.assertEqual(extra.cell(1, 0).text, "First passage.\nSecond passage.")
+        self.assertEqual(extra.cell(0, 0).text, "Additional Information")
+        self.assertEqual([row.cells[0].text for row in extra.rows[1:]], ["First passage.", "Second passage."])
 
     def test_word_source_preserves_lists_tables_and_headers(self):
         stream = BytesIO()

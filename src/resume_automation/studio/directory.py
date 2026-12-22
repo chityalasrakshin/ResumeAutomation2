@@ -8,12 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
-
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
-from .config import Settings
-from .conversion import optional_preview, published_document, render_document
-from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
+from resume_automation.studio.config import Settings
+from resume_automation.studio.conversion import optional_preview, published_document, render_document
+from resume_automation.studio.uploads import BatchError, batch_member_name, read_upload, require_batch_size
+from resume_automation.templates.registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 
 
 def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
@@ -88,6 +86,6 @@ if __name__ == "__main__":
     try:
         _convert_file(Path(path), int(slot), Path(root), Path(template), *selection)
     except Exception as exc:
-        reason = str(exc) if isinstance(exc, (BatchError, OriginalBatchError)) else f"Conversion failed ({type(exc).__name__})."
+        reason = str(exc) if isinstance(exc, BatchError) else f"Conversion failed ({type(exc).__name__})."
         sys.stdout.buffer.write(reason.encode("utf-8"))
         sys.exit(2 if isinstance(exc, BatchError) else 1)

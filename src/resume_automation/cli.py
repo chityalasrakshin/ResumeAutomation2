@@ -6,14 +6,19 @@ from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from resume_automation_template1 import cli as original_cli
-
-from .paths import INPUT_DIR, LEGACY_INPUT_DIR, MASTER_TEMPLATE, OUTPUT_DIR, resolve_input_path
-from .pipeline import build_graph
-from .studio.config import FORMATS
-from .studio.directory import convert_directory
-from .studio.uploads import BatchError
-from .template_registry import (
+from resume_automation.compat.table import cli as original_cli
+from resume_automation.core.errors import BatchError
+from resume_automation.core.pipeline import build_graph
+from resume_automation.paths import (
+    INPUT_DIR,
+    LEGACY_INPUT_DIR,
+    MASTER_TEMPLATE,
+    OUTPUT_DIR,
+    resolve_input_path,
+)
+from resume_automation.studio.config import FORMATS
+from resume_automation.studio.directory import convert_directory
+from resume_automation.templates.registry import (
     DEFAULT_TEMPLATE_ID,
     TEMPLATE_REGISTRY,
     canonical_id,
@@ -45,7 +50,7 @@ def discover(folder):
 def process(graph, path, approve_all=False, *, template_id=DEFAULT_TEMPLATE_ID):
     if graph.name != "canonical_resume" and canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
         return original_cli.process(graph, path, approve_all)
-    from .template2.cli import process as process_universal
+    from resume_automation.core.checkpoints import process as process_universal
 
     return process_universal(graph, path, approve_all, template_id=template_id)
 
@@ -81,13 +86,13 @@ def _convert_single(graph, files, args):
 def _corrected_payload(path, pending, selected):
     raw = path.read_text(encoding="utf-8-sig")
     if pending.get("canonical_version"):
-        from .canonical import Resume
+        from resume_automation.core.schema import Resume
         return Resume.model_validate_json(raw).model_dump()
     if "source_records" in pending:
         return json.loads(raw)
     if canonical_id(selected) == DEFAULT_TEMPLATE_ID:
         return original_cli.CoforgeResumeSchema.model_validate_json(raw).model_dump()
-    from .template2.schema import CoforgeResumeSchema
+    from resume_automation.compat.universal.schema import CoforgeResumeSchema
 
     return CoforgeResumeSchema.model_validate_json(raw).model_dump()
 

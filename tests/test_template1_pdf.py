@@ -6,14 +6,15 @@ from unittest.mock import patch
 import pypdfium2 as pdfium
 from PIL import Image
 
-from resume_automation.template1_sources import load_source
-from resume_automation_template1.studio import sources
+from resume_automation.compat.table.studio import sources
+from resume_automation.templates.template1.sources import load_source
+from resume_automation_template1.studio.sources import load_source as reference_source
 
 
 class TemplateOnePdfTests(TestCase):
     def test_blank_export_pages_do_not_start_ocr(self):
         content = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
-        expected = sources.load_source(".pdf", content)
+        expected = reference_source(".pdf", content)
         extended = BytesIO()
         with pdfium.PdfDocument(content) as pdf:
             pdf.new_page(612, 792, index=0).close()
@@ -30,7 +31,7 @@ class TemplateOnePdfTests(TestCase):
         scan.paste("black", (5, 10, 80, 16))
         output = BytesIO()
         Image.new("RGB", scan.size, "white").save(output, "PDF", save_all=True, append_images=[scan])
-        with patch("resume_automation.template1_sources.tesseract_text", return_value="Scanned resume") as recognize, \
+        with patch("resume_automation.templates.template1.sources.tesseract_text", return_value="Scanned resume") as recognize, \
                 patch.dict("os.environ", STUDIO_OCR_ENGINE="tesseract"):
             source = load_source(".pdf", output.getvalue())
         recognize.assert_called_once()

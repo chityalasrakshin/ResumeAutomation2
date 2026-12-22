@@ -18,16 +18,16 @@ from langgraph.types import Command
 from lxml import etree
 
 from resume_automation.cli import discover, main, process
-from resume_automation.coverage import source_coverage
-from resume_automation.extraction import SourceDocument, extract_source, load_source_with_docling
-from resume_automation.overviews import sections
+from resume_automation.compat.table.coverage import source_coverage
+from resume_automation.compat.table.extraction import SourceDocument, extract_source, load_source_with_docling
+from resume_automation.compat.table.overviews import sections
+from resume_automation.compat.table.presentation import display_duration, resume_filename
+from resume_automation.compat.table.schema import CoforgeResumeSchema
+from resume_automation.compat.table.template_engine import populate_coforge_document
+from resume_automation.core.pipeline import _legacy_graph, build_graph, verify
 from resume_automation.paths import MASTER_TEMPLATE as MASTER
 from resume_automation.paths import resolve_input_path
-from resume_automation.pipeline import _legacy_graph, build_graph, verify
-from resume_automation.presentation import display_duration, resume_filename
-from resume_automation.schema import CoforgeResumeSchema
-from resume_automation.template_engine import populate_coforge_document
-from resume_automation.template_registry import TEMPLATE_REGISTRY, ResumeTemplate
+from resume_automation.templates.registry import TEMPLATE_REGISTRY, ResumeTemplate
 
 from .canonical_fixtures import canonical_json, canonical_payload, isolate_cache
 
@@ -55,7 +55,7 @@ class PipelineTests(unittest.TestCase):
         bundled = Path(__file__).resolve().parents[1] / "src/resume_automation_template1/resources/master_template.docx"
         source = SourceDocument(self.markdown, [])
         graph = _legacy_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
-        with patch("resume_automation_template1.pipeline.load_source_with_docling", return_value=source):
+        with patch("resume_automation.compat.table.pipeline.load_source_with_docling", return_value=source):
             status = process(graph, self.source, True)
         from resume_automation_template1.studio import conversion as pinned
         with patch.object(pinned, "extract_source", return_value=self.data):
@@ -76,7 +76,7 @@ class PipelineTests(unittest.TestCase):
         graph = build_graph(output_dir=self.folder, extractor=lambda _: self.data)
         with patch.dict(TEMPLATE_REGISTRY, fixture=fixture):
             default = process(graph, self.source, True)
-            with patch("resume_automation.template2.pipeline.load_source_with_docling", return_value=SourceDocument(self.markdown, [])):
+            with patch("resume_automation.compat.universal.pipeline.load_source_with_docling", return_value=SourceDocument(self.markdown, [])):
                 alternate = process(graph, self.source, True, template_id="fixture")
             self.assertNotEqual(Path(default).parent, Path(alternate).parent)
             self.assertEqual(Path(alternate).name, "Alternate.docx")
@@ -84,6 +84,23 @@ class PipelineTests(unittest.TestCase):
             renderer.assert_called_once()
         with self.assertRaisesRegex(ValueError, "Unknown resume template"):
             process(graph, self.source, template_id="fixture")
+
+    def test_builtin_layouts_pass_the_same_cached_resume_to_the_renderer(self):
+        from resume_automation.templates.registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, TEMPLATE3_ID
+        from resume_automation.templates.renderer import write_canonical
+
+        extract = Mock(return_value=self.data)
+        graph = build_graph(output_dir=self.folder, extractor=extract)
+        with patch("resume_automation.templates.renderer.write_canonical", wraps=write_canonical) as render, patch(
+            "resume_automation.templates.preview.optional_preview", return_value=None
+        ):
+            for template in (DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, TEMPLATE3_ID):
+                process(graph, self.source, True, template_id=template)
+        extract.assert_called_once()
+        calls = render.call_args_list
+        self.assertEqual([call.kwargs["table"] for call in calls], [True, False, False])
+        self.assertEqual(calls[0].args[0], calls[1].args[0])
+        self.assertEqual(calls[1].args[0], calls[2].args[0])
 
     def test_discover_single_resume_and_folder(self):
         other = self.folder / "another resume.PDF"
@@ -121,7 +138,7 @@ class PipelineTests(unittest.TestCase):
                 "resume.pdf", "still-open.pdf"
             })
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_cli_single_document_goes_to_default_output(self, gateway):
         gateway.return_value = canonical_json(self.data)
         target = self.folder / "output"
@@ -147,7 +164,7 @@ class PipelineTests(unittest.TestCase):
             for value in (v for v in project.values() if isinstance(v, (str, list))):
                 doc.add_paragraph(value if isinstance(value, str) else value[0])
         doc.save(self.source)
-        converter_patch = patch("resume_automation.extraction.get_converter")
+        converter_patch = patch("resume_automation.compat.table.extraction.get_converter")
         self.converter = converter_patch.start().return_value
         self.addCleanup(converter_patch.stop)
         self.conversion = self.converter.convert.return_value
@@ -210,7 +227,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([table.cell(0, 0).text for table in doc.tables[3:]],
                          [f"Name of the Project/Organization: {i}" for i in (1, 4, 2, 0, 3)])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_source_date_ranges_and_candidate_filename(self, gateway):
         for project in self.data["projects"]:
             project["duration"] = ""
@@ -230,7 +247,7 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(start=start):
                 self.assertEqual(display_duration(f"{start} to Current"), "Aug 2024 - Present")
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_shared_employment_dates_survive_client_split(self, gateway):
         entries = [("Retail Co", "Built retail dashboards."), ("Bank Co", "Moved historical records."),
                    ("Utility Co", "Designed billing extracts."), ("Retail Co", "Reviewed historical invoices.")]
@@ -251,7 +268,7 @@ class PipelineTests(unittest.TestCase):
                          ["Aug 2024 - Present", "Aug 2024 - Present", "Oct 2024 - Feb 2025",
                           "Oct 2023 - Jul 2024"])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_source_names_awards_degrees_and_contacts_in_generated_resume(self, gateway):
         self.data["projects"] = [self.data["projects"][0]]
         self.data["projects"][0].update(organization_name="Banking Client",
@@ -323,7 +340,7 @@ class PipelineTests(unittest.TestCase):
         source = load_source_with_docling(self.source)
         self.assertTrue(source.text.startswith("Candidate contact in header\n"))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_missing_project_metadata_from_pdf_layer(self, gateway):
         for project in self.data["projects"]:
             project.update(project_title="", duration="")
@@ -391,7 +408,7 @@ class PipelineTests(unittest.TestCase):
         rendered = Document(populate_coforge_document(resume, path, self.folder / "education.docx"))
         self.assertEqual(rendered.tables[-1].cell(1, 0).text, "Degree A")
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_description_provenance(self, gateway):
         for p, description in zip(self.data["projects"], ["Built a billing service.", "IDMC", "Reviewed tickets."]):
             p["description"] = description
@@ -409,7 +426,7 @@ class PipelineTests(unittest.TestCase):
         doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "grammar.docx"))
         self.assertEqual([p.text for p in doc.tables[3].rows[4].cells[-1].paragraphs], lines)
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_combined_technical_and_key_skills(self, gateway):
         self.data["technical_skills"] = {"Languages": ["Python"], "Tools": ["python, AWS (EC2, S3)", "Teamwork"]}
         gateway.return_value = router_json(self.data)
@@ -418,7 +435,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["technical_skills"], {"Languages": ["Python"], "Tools": ["AWS (EC2, S3)"],
                          "Methodologies & Frameworks": ["Scrum"], "Tools & Technologies": ["Git"]})
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_title_decision_logic(self, gateway):
         for p in self.data["projects"]:
             p.update(project_title="Customer Billing Platform", descriptive_title=True)
@@ -429,8 +446,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([(p["project_title"], p["descriptive_title"]) for p in projects],
                          [("ePay 2.0", False), ("Customer Billing Platform", True), ("Explicit Name", False)])
 
-    @patch("resume_automation.extraction.request_captions")
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.request_captions")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_role_and_tool_titles_receive_project_specific_captions(self, gateway, captions):
         self.data["projects"][0]["project_title"] = "Engineer"
         self.data["projects"][1]["project_title"] = "Python"
@@ -446,7 +463,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([p["project_title"] for p in result["projects"][:2]], ["", ""])
         self.assertTrue(source.warnings)
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_optional_experience_returns_from_gateway_as_a_list(self, gateway):
         for value, expected in [(["around 15 years"], "around 15 years"), (None, ""), ([], "")]:
             with self.subTest(value=value):
@@ -495,7 +512,7 @@ class PipelineTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"API_KEY": "test-key", "MODEL_NAME": "gpt-5-2",
                              "API_URL": "https://quasarmarket.coforge.com/qag/llmrouter-api/v2/chat/completions"})
-    @patch("resume_automation.extraction.requests.post")
+    @patch("resume_automation.compat.table.extraction.requests.post")
     def test_structured_outputs_payload_conformance(self, post):
         response = post.return_value
         response.is_redirect = False
@@ -524,7 +541,7 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete Coforge response"):
             extract_source(SourceDocument(self.markdown, []))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_incomplete_or_invalid_json(self, gateway):
         incomplete = dict(self.data)
         del incomplete["confidence_score"]
@@ -535,9 +552,9 @@ class PipelineTests(unittest.TestCase):
                 extract_source(SourceDocument(self.markdown, []))
 
     @patch.dict(os.environ, {"API_KEY": "primary", "FALLBACK_API_KEY": "backup"})
-    @patch("resume_automation.extraction.requests.post")
+    @patch("resume_automation.compat.table.extraction.requests.post")
     def test_gateway_falls_back_on_auth_or_quota_errors(self, post):
-        from resume_automation.extraction import configured_llm
+        from resume_automation.compat.table.extraction import configured_llm
 
         for status in (401, 403, 429):
             with self.subTest(status=status):
@@ -555,7 +572,7 @@ class PipelineTests(unittest.TestCase):
         graph = _legacy_graph(template_path=MASTER, output_dir=self.folder, extractor=lambda _: self.data)
         self.assertTrue(process(graph, self.source).startswith("Review "))
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_batch_show_and_approve(self, gateway):
         gateway.return_value = canonical_json(dict(self.data, technical_skills={"Languages": ["Unsupported tool"]}))
         output = self.folder / "output"
@@ -577,7 +594,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn(generated, run())
         gateway.assert_called_once()
 
-    @patch("resume_automation.extraction.requests.post")
+    @patch("resume_automation.compat.table.extraction.requests.post")
     def test_failed_and_empty_conversion(self, post):
         self.conversion.document.export_to_markdown.return_value = ""
         for status in ("failure", "success"):
@@ -639,7 +656,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(resume.projects[0].responsibilities,
                          ["First responsibility continues here.", "Second responsibility."])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_all_eight_word_overviews_from_original_cells(self, gateway):
         source_file = self.folder / "eight-projects.docx"
         source_doc = Document()
@@ -666,7 +683,7 @@ class PipelineTests(unittest.TestCase):
         expected = [f"Overview for Org {number}." for number in range(8, 0, -1)]
         gateway.return_value = router_json(self.data)
         self.conversion.document.export_to_markdown.return_value = "Tables lost during conversion"
-        with patch("resume_automation.extraction.request_captions") as captions:
+        with patch("resume_automation.compat.table.extraction.request_captions") as captions:
             data = extract_source(load_source_with_docling(source_file))
             captions.assert_not_called()
         self.assertEqual([p["project_title"] for p in data["projects"]],
@@ -674,7 +691,7 @@ class PipelineTests(unittest.TestCase):
         doc = Document(populate_coforge_document(data, MASTER, self.folder / "recovered.docx"))
         self.assertEqual([t.rows[1].cells[-1].text for t in doc.tables[3:]], expected)
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_wrapped_pdf_overviews_and_empty_section(self, gateway):
         for project in self.data["projects"]:
             project.update(description="", organization_name="Shared Client")
@@ -686,7 +703,7 @@ class PipelineTests(unittest.TestCase):
         result = extract_source(SourceDocument("", [], native))
         self.assertEqual([p["description"] for p in result["projects"]], ["", "Second overview.", "First line continued here."])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_ambiguous_overviews_require_review(self, gateway):
         projects = self.data["projects"][:2]
         for project in projects:
@@ -718,7 +735,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.converter.convert.call_count, 2)
         extractor.assert_called_once()
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.compat.table.extraction.call_coforge_ai_studio")
     def test_word_overview_column_preceding_client_column(self, gateway):
         doc = Document()
         table = doc.add_table(rows=4, cols=3)
@@ -775,7 +792,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(source_coverage(data, source), [])
 
     def test_missing_serialized_cell_preserves_previous_output(self):
-        from resume_automation import template_engine
+        from resume_automation.compat.table import template_engine
         original = template_engine._write
         def faulty_write(paragraph, value):
             return original(paragraph, "" if value == "Reviewed data." else value)
@@ -799,7 +816,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(additional, [])
 
     def test_overview_ends_before_responsibility_heading_in_second_reading(self):
-        from resume_automation.overviews import Section
+        from resume_automation.compat.table.overviews import Section
 
         data = CoforgeResumeSchema.model_validate(self.data)
         data.projects = data.projects[:1]
@@ -817,7 +834,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(additional, [])
 
     def test_unassigned_duties_only_add_new_bullets_once(self):
-        from resume_automation.overviews import Section
+        from resume_automation.compat.table.overviews import Section
 
         data = CoforgeResumeSchema.model_validate(self.data)
         record = Section("My Responsibilities\n- Checked records.\n- Audited releases.", "")

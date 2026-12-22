@@ -14,13 +14,13 @@ from pathlib import Path
 import requests
 from pydantic import ValidationError
 
-from ..extraction import GatewayOutputError, validation_paths
-from ..template2.gateway import GatewayOutputError as Template2GatewayOutputError
-from ..template_registry import get_template
-from .config import MIB, Settings
-from .conversion import convert, published_document
-from .store import LEASE_SECONDS, Store
-from .uploads import BatchError
+from resume_automation.compat.table.extraction import GatewayOutputError, validation_paths
+from resume_automation.core.gateway import GatewayOutputError as Template2GatewayOutputError
+from resume_automation.studio.config import MIB, Settings
+from resume_automation.studio.conversion import convert, published_document
+from resume_automation.studio.store import LEASE_SECONDS, Store
+from resume_automation.studio.uploads import BatchError
+from resume_automation.templates.registry import get_template
 
 log = logging.getLogger(__name__)
 CGROUP = Path("/sys/fs/cgroup")

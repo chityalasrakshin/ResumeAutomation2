@@ -5,8 +5,8 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
-from .uploads import BatchError, fingerprint, require_batch_size
+from resume_automation.studio.uploads import BatchError, fingerprint, require_batch_size
+from resume_automation.templates.registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 
 # The supervisor refreshes this while a slot runs. A killed supervisor must
 # not reserve a batch for the entire per-file conversion timeout.

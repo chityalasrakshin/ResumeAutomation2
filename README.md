@@ -20,7 +20,7 @@ Set `API_KEY` in `.env` for the Coforge gateway. The optional `FALLBACK_API_KEY`
 | --- | --- | --- |
 | 1. Add files | Choose files or drag them into Studio. The browser checks the advertised limits and shows the selection. | [Browser interface](src/resume_automation/studio/static/studio.js) |
 | 2. Confirm the selection | Keep the files you want to process. Studio uploads that selection when you click **Convert batch**. The server validates each upload. | [API routes](src/resume_automation/studio/api/routes.py), [upload validation](src/resume_automation/studio/uploads.py) |
-| 3. Choose the layout | Template 1 uses profile and project tables. Template 2 uses the universal resume layout. Template 3 puts the same sections on blue and orange Coforge stationery. SQLite records the template with the batch. | [Template registry](src/resume_automation/template_registry.py), [batch store](src/resume_automation/studio/store.py) |
+| 3. Choose the layout | Template 1 uses profile and project tables. Template 2 uses the universal resume layout. Template 3 puts the same sections on blue and orange Coforge stationery. SQLite records the template with the batch. | [Template registry](src/resume_automation/templates/registry.py), [batch store](src/resume_automation/studio/store.py) |
 | 4. Generate and download | The worker looks up the upload by its SHA-256 digest. On a miss it parses the file, requests one structured extraction, verifies it against the source and saves the canonical JSON. The selected template renders those facts. Studio shows progress and offers DOCX downloads, available PDF previews, and a ZIP of successful DOCX files. | [Worker](src/resume_automation/studio/worker.py), [conversion dispatch](src/resume_automation/studio/conversion.py) |
 
 Searchable PDFs use their text layer. Scanned PDFs and images use OCR. Word files can supply text from tables, headers, footers, and text boxes. LibreOffice handles DOC, ODT, and RTF conversion and produces PDF previews. Studio also accepts text, Markdown, and HTML. The default upload limit is 10 MiB per file.
@@ -30,33 +30,17 @@ Searchable PDFs use their text layer. Scanned PDFs and images use OCR. Word file
 ```text
 src/
   resume_automation/
-    studio/
-      api/                   HTTP endpoints for uploads, status, and downloads
-      static/                Browser interface
-      app.py, config.py      Flask setup and Studio settings
-      uploads.py, store.py   Upload validation and SQLite storage
-      worker.py              Queue supervision and per-file subprocesses
-      conversion.py          Dispatch to the selected template
-      directory.py           Folder CLI batch runner
-    template2/
-      evidence/             Section, skill, summary, education, and project recovery
-      resources/            Word master and preview assets
-      sources.py            File readers and OCR routing
-      gateway.py, schema.py AI gateway prompt and extraction contract
-      extraction.py         Source and gateway response parsing
-      preparation.py        Assemble and verify source-backed fields
-      render.py             Fill and verify the Word document
-    template3/
-      config.py             Select the new design for the Template 2 pipeline
-      resources/            Coforge Word master and preview assets
-    canonical.py            Shared resume schema and structured-output request
-    canonical_validation.py Source verification and project reconciliation
-    resume_cache.py         Per-input SQLite transactions and JSON storage
-    canonical_render.py     Adapt shared facts for the table and universal masters
-    cli.py, pipeline.py     CLI entry point and review dispatch
-    template_registry.py    Template catalog and lookup
-  resume_automation_template1/
-                            Pinned Template 1 code, Word master, and previews
+    cli.py, paths.py         CLI entry point and installation paths
+    core/                    Canonical schema, extraction, validation, cache and graph
+      evidence/              Section, skill, education and project recovery
+      sources.py, ocr.py     Document readers and OCR
+    templates/               Layout registry, DOCX rendering and PDF export
+      template1/resources/   Table master and preview files
+      template2/resources/   Universal master and preview files
+      template3/resources/   Stationery master and preview files
+    studio/                  Flask app, uploads, queue, worker and browser assets
+    compat/                  Earlier table and universal contracts and checkpoint nodes
+  resume_automation_template1/  Frozen reference used by source-checkout tests only
 tests/                      Unit, integration, and browser tests
 ```
 

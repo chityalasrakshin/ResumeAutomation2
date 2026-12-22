@@ -2,6 +2,7 @@
 !pyproject.toml
 !README.md
 !src/
-!src/**
+!src/resume_automation/
+!src/resume_automation/**
 src/**/__pycache__/
 src/**/*.pyc

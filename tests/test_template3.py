@@ -13,15 +13,15 @@ from docx.shared import Pt
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from resume_automation.cli import process
-from resume_automation.pipeline import build_graph
+from resume_automation.compat.universal.extraction import SourceDocument, recover_listed_durations
+from resume_automation.compat.universal.schema import ProjectBlock
+from resume_automation.core.checkpoints import _source_digest
+from resume_automation.core.pipeline import build_graph
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.worker import process_slot
-from resume_automation.template2.cli import _source_digest
-from resume_automation.template2.conversion import render_document
-from resume_automation.template2.extraction import SourceDocument, recover_listed_durations
-from resume_automation.template2.schema import ProjectBlock
-from resume_automation.template_registry import TEMPLATE_REGISTRY, canonical_id, get_template
+from resume_automation.templates.conversion import render_document
+from resume_automation.templates.registry import TEMPLATE_REGISTRY, canonical_id, get_template
 
 from .canonical_fixtures import canonical_json, isolate_cache
 from .test_pipeline import payload
@@ -66,7 +66,7 @@ class Template3Tests(TestCase):
                     education=["Bachelor of Science"], achievements=["Received a delivery award."])
         self.data = data
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_project_list_recovers_missing_or_misspelled_period_in_both_layouts(self, gateway):
         current = self.data["projects"][0]
         self.data["projects"].append(dict(current, project_title="Mobile Platform",
@@ -106,8 +106,8 @@ class Template3Tests(TestCase):
         recover_listed_durations([project], source)
         self.assertEqual(project.duration, "Apr 2026 to Present")
 
-    @patch("resume_automation.template2.preview.optional_preview", return_value=None)
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.templates.preview.optional_preview", return_value=None)
+    @patch("resume_automation.core.extractor.request_json")
     def test_replacing_master_refreshes_cached_export_without_reextracting(self, gateway, preview):
         gateway.return_value = canonical_json(self.data)
         path = self.root / "resume.txt"
@@ -129,8 +129,8 @@ class Template3Tests(TestCase):
         gateway.assert_called_once()
         self.assertEqual(preview.call_count, 2)
 
-    @patch("resume_automation.template2.preview.optional_preview", return_value=None)
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.templates.preview.optional_preview", return_value=None)
+    @patch("resume_automation.core.extractor.request_json")
     def test_same_extraction_and_sections_with_separate_sqlite_checkpoints(self, gateway, preview):
         gateway.return_value = canonical_json(self.data)
         path = self.root / "resume.txt"
@@ -160,7 +160,7 @@ class Template3Tests(TestCase):
             "Project Experience:", "Key Achievements:", "Education:",
         ])
 
-    @patch("resume_automation.canonical.request_json")
+    @patch("resume_automation.core.extractor.request_json")
     def test_studio_catalog_queue_and_multipage_delivery(self, gateway):
         duties = [f"Validated account number {i}." for i in range(100)]
         self.data["projects"][0]["responsibilities"] = duties

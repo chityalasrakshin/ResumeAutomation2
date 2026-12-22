@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from docx import Document
 
-from resume_automation import template1
 from resume_automation.studio.conversion import render_document
+from resume_automation.templates.template1 import render as template1
 from resume_automation_template1.extraction import SourceDocument
 
 from .canonical_fixtures import canonical_json, isolate_cache
@@ -53,7 +53,7 @@ Test Engineer
             with (
                 self.subTest(period=period),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation.canonical.request_json",
+                patch("resume_automation.core.extractor.request_json",
                       return_value=canonical_json(dict(payload(), projects=projects))),
             ):
                 path, _ = render_document(".docx", buf.getvalue(), Path(tmp), template_id="template1")

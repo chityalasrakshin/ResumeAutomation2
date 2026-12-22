@@ -1,22 +1,13 @@
 """Route an uploaded resume to its Word renderer and optional PDF export."""
 
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from resume_automation_template1.studio.conversion import render_preview as render_preview
-from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
-
-from .. import template1
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
-from .uploads import BatchError
-
-
-@dataclass
-class Result:
-    document: Path
-    preview: Path | None
-    warnings: int
+from resume_automation.studio.uploads import BatchError
+from resume_automation.templates.preview import Result
+from resume_automation.templates.preview import render_preview as render_preview
+from resume_automation.templates.registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from resume_automation.templates.template1 import render as template1
 
 
 def published_document(folder):
@@ -25,13 +16,13 @@ def published_document(folder):
 
 
 def optional_preview(document, folder):
-    from ..template2.preview import optional_preview as render
+    from resume_automation.templates.preview import optional_preview as render
 
     return render(document, folder)
 
 
 def _render_evidence_document(suffix, content, folder, template_id):
-    from ..pipeline import build_graph
+    from resume_automation.core.pipeline import build_graph
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -50,18 +41,11 @@ def _render_evidence_document(suffix, content, folder, template_id):
         return generated_docx.replace(folder / generated_docx.name), 0
 
 
-def _convert_template1(action, suffix, content, folder, template, layout):
-    try:
-        return action(suffix, content, Path(folder), template or layout.master)
-    except OriginalBatchError as exc:
-        raise BatchError(str(exc), exc.status) from exc
-
-
 def _render_for_layout(suffix, content, folder, layout, template_id, *, source_only):
     if layout.evidence_mapper:
         return _render_evidence_document(suffix, content, folder, template_id)
 
-    from ..template2.conversion import render_document as render_universal
+    from resume_automation.templates.conversion import render_document as render_universal
 
     return render_universal(suffix, content, folder, layout, source_only=source_only)
 
@@ -70,7 +54,7 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     """Publish one Word document and return its review warning count."""
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
-        return _convert_template1(template1.render_document, suffix, content, folder, template, layout)
+        return template1.render_document(suffix, content, Path(folder), template or layout.master)
     return _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
 
 
@@ -78,7 +62,7 @@ def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPL
     """Publish one Word document with its PDF preview when available."""
     layout = get_template(template_id)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
-        return _convert_template1(template1.convert, suffix, content, folder, template, layout)
+        return template1.convert(suffix, content, Path(folder), template or layout.master)
     document, warnings = _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
     if layout.evidence_mapper:
         return Result(document, document.with_suffix(".pdf"), warnings)

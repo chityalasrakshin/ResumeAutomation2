@@ -159,10 +159,10 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
         doc = Document(event.value.path())
         if template == "Template 1":
             assert doc.tables[0].cell(0, 0).text.strip() == name
-            assert SUMMARY in doc.tables[0].cell(1, 0).text
+            summary, = [t for t in doc.tables if t.cell(0, 0).text == "Professional Summary"]
+            assert SUMMARY in summary.cell(1, 0).text
             if i == 4:
-                project_tables = [t for t in doc.tables if len(t.rows) >= 5
-                                  and t.rows[2].cells[0].text.strip() == "Duration"]
+                project_tables = [t for t in doc.tables if t.cell(0, 0).text.startswith("Name of the Project/Organization:")]
                 assert len(project_tables) == 3
                 for project, table in zip(facts(name)["projects"], project_tables):
                     cells = " ".join(c.text for row in table.rows for c in row.cells)
@@ -170,9 +170,9 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
         else:
             assert doc.sections[0].first_page_header._element.xpath(".//w:t/text()") == [name]
             headings = [p.text for p in doc.paragraphs if p.style.name == "Coforge Section"]
-            expected = ["Professional Summary:", "TECHNICAL SKILLS"]
+            expected = ["Professional Summary:", "Technical Skills:"]
             if facts(name)["projects"]:
-                expected.append("Project Experience:" if template == "Template 3" else "Project Details:")
+                expected.append("Project Experience:")
             assert headings == expected, headings
             assert any(SUMMARY in p.text for p in doc.paragraphs)
             assert len(doc.tables) == 0

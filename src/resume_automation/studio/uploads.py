@@ -1,6 +1,7 @@
 """Bounded upload validation. Client names are labels and never filesystem paths."""
 
 import logging
+import re
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -9,18 +10,10 @@ from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
 
-from resume_automation_template1.studio.uploads import batch_member_name as batch_member_name
-from resume_automation_template1.studio.uploads import decode_text, upload_label
-from resume_automation_template1.studio.uploads import fingerprint as fingerprint
-
-from ..template_registry import DEFAULT_TEMPLATE_ID, get_template
-from .config import FORMATS, MAX_BATCH_SIZE, MIB, TEXT_FORMATS
-
-
-class BatchError(Exception):
-    def __init__(self, message, status=422):
-        super().__init__(message)
-        self.status = status
+from resume_automation.core.cleaning import decode_text
+from resume_automation.core.errors import BatchError
+from resume_automation.studio.config import FORMATS, MAX_BATCH_SIZE, MIB, TEXT_FORMATS
+from resume_automation.templates.registry import DEFAULT_TEMPLATE_ID, get_template
 
 
 @dataclass(frozen=True)
@@ -115,3 +108,26 @@ def require_batch_size(items, template_id=None):
         raise BatchError(f"Select {rule} {card.min_files} resumes for a {card.title} batch.")
     if not 1 <= len(items) <= MAX_BATCH_SIZE:
         raise BatchError("Select one to five resumes for each batch.")
+
+
+def batch_member_name(slot, filename, used):
+    key = filename.casefold()
+    if key in used:
+        return f"{slot}/{filename}"
+    used.add(key)
+    return filename
+
+
+
+def upload_label(name):
+    return re.sub(
+        r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", "", (name or "").replace("\\", "/").split("/")[-1]
+    ).strip()
+
+
+def fingerprint(uploads):
+    digest = sha256()
+    for upload in uploads:
+        digest.update(sha256(upload.name.encode()).digest())
+        digest.update(upload.rejected_digest or sha256(upload.content).digest())
+    return digest.hexdigest()

@@ -11,10 +11,20 @@ from uuid import UUID
 import pypdfium2 as pdfium
 from flask import Flask, jsonify, request, send_file
 
-from ...template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE_REGISTRY, canonical_id, get_template
-from ..config import FORMATS, MAX_BATCH_SIZE, Settings
-from ..store import Store
-from ..uploads import BatchError, batch_member_name, read_batch_upload, require_batch_size
+from resume_automation.studio.config import FORMATS, MAX_BATCH_SIZE, Settings
+from resume_automation.studio.store import Store
+from resume_automation.studio.uploads import (
+    BatchError,
+    batch_member_name,
+    read_batch_upload,
+    require_batch_size,
+)
+from resume_automation.templates.registry import (
+    DEFAULT_TEMPLATE_ID,
+    TEMPLATE_REGISTRY,
+    canonical_id,
+    get_template,
+)
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 COOKIE = "resume_session"

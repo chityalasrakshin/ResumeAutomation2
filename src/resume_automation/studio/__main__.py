@@ -5,9 +5,9 @@ from threading import Event, Thread
 
 from waitress import serve
 
-from .app import create_app
-from .config import Settings
-from .worker import serve_worker
+from resume_automation.studio.app import create_app
+from resume_automation.studio.config import Settings
+from resume_automation.studio.worker import serve_worker
 
 
 def main():

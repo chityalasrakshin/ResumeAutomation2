@@ -5,7 +5,7 @@ import os
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from resume_automation.canonical import GatewayResume, Resume
+from resume_automation.core.schema import GatewayResume, Resume
 
 
 def canonical_payload(data):

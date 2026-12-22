@@ -2,18 +2,22 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from resume_automation_template1.studio.config import executable as executable
-from resume_automation_template1.studio.config import positive
-
-from ..paths import MASTER_TEMPLATE, OUTPUT_DIR
+from resume_automation.core.settings import TEXT_FORMATS, WRITER_FORMATS
+from resume_automation.paths import MASTER_TEMPLATE, OUTPUT_DIR
 
 MAX_BATCH_SIZE = 5
-TEXT_FORMATS = {".txt", ".md", ".html", ".htm"}
-WRITER_FORMATS = {".doc", ".odt", ".rtf"}
+
 FORMATS = TEXT_FORMATS | WRITER_FORMATS | {
     ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".gif",
 }
 MIB = 1024 * 1024
+
+
+def positive(name, default, maximum):
+    value = int(os.getenv(name, default))
+    if not 1 <= value <= maximum:
+        raise ValueError(f"{name} must be between 1 and {maximum}.")
+    return value
 
 
 @dataclass(frozen=True)

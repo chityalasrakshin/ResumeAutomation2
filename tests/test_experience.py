@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 from docx import Document
 
-from resume_automation import template1
-from resume_automation.experience import missing_entries
+from resume_automation.compat.universal import extraction
+from resume_automation.compat.universal.preparation import prepare_source_only
+from resume_automation.core.experience import missing_entries
 from resume_automation.studio.conversion import render_document
-from resume_automation.template2 import extraction
-from resume_automation.template2.preparation import prepare_source_only
+from resume_automation.templates.template1 import render as template1
 
 from .canonical_fixtures import canonical_json, isolate_cache
 from .test_pipeline import payload, router_json
@@ -42,13 +42,13 @@ class AdditionalExperienceTests(TestCase):
             with (
                 self.subTest(template=template),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation.canonical.request_json", return_value=canonical_json(data)),
+                patch("resume_automation.core.extractor.request_json", return_value=canonical_json(data)),
             ):
                 path, _ = render_document(".txt", SOURCE.encode(), Path(tmp), template_id=template)
                 doc = Document(path)
                 if template == "template1":
                     blocks = [" ".join(t._tbl.xpath(".//w:t/text()")) for t in doc.tables
-                              if t.cell(0, 0).text.startswith("Name of the Project/Organization")]
+                              if t.cell(0, 0).text.startswith(("Project ", "Name of the Project/Organization"))]
                 else:
                     blocks = []
                     for paragraph in doc.paragraphs:
@@ -112,13 +112,13 @@ Responsibilities:
             with (
                 self.subTest(template=template),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation.canonical.request_json", return_value=response),
+                patch("resume_automation.core.extractor.request_json", return_value=response),
             ):
                 path, _ = render_document(".txt", source.encode(), Path(tmp), template_id=template)
                 doc = Document(path)
                 if template == "template1":
                     tables = [t for t in doc.tables if t.cell(0, 0).text.startswith("Name of the Project/Organization")]
-                    self.assertEqual([t.cell(2, 3).text for t in tables], expected)
+                    self.assertEqual([t.cell(0, 0).text.removeprefix("Name of the Project/Organization: ") for t in tables], expected)
                     lines = [line for t in tables for line in t._tbl.xpath(".//w:t/text()")]
                 else:
                     lines = [p.text for p in doc.paragraphs]
