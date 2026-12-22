@@ -59,11 +59,12 @@ Test Engineer
                 path, _ = render_document(".docx", buf.getvalue(), Path(tmp), template_id="template1")
                 tables = [t for t in Document(path).tables
                           if t.cell(0, 0).text.startswith("Name of the Project/Organization")]
-                self.assertEqual([(t.cell(2, 3).text, t.cell(2, 1).text) for t in tables], [
-                    ("Draw Platform", "Apr 2026 - Present"), ("Claims Portal", "Nov 2014 - Jul 2016"),
-                ])
-                self.assertIn("Example Systems", tables[1].cell(0, 0).text)
-                self.assertIn("Checked records.", tables[1].cell(4, 1).text)
+                self.assertEqual([t.cell(0, 0).text.rsplit(": ", 1)[-1] for t in tables],
+                                 ["Draw Platform", "Claims Portal"])
+                fields = [{r.cells[0].text: r.cells[-1].text for r in t.rows[1:]} for t in tables]
+                self.assertEqual([f["Duration"] for f in fields], ["Apr 2026 \u2013 Present", "Nov 2014 \u2013 Jul 2016"])
+                self.assertIn("Example Systems", fields[1].values())
+                self.assertIn("Checked records.", fields[1].values())
 
     def test_only_unique_period_and_assignment_can_fill_a_gap(self):
         current = project("Org", "Billing", "Engineer", "")

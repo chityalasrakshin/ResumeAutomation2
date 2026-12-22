@@ -39,6 +39,32 @@ class CanonicalTests(TestCase):
     def setUp(self):
         isolate_cache(self)
 
+    def test_sparse_canonical_projects_and_pagination(self):
+        from resume_automation.template_registry import get_template
+
+        data = resume(skills={"Languages": ["SQL", "Python"]}, projects=[
+            Project(employer="Example Ltd", role="senior QA engineer",
+                    responsibilities=["• - Reviewed releases."],
+                    sub_projects=[dict(title="Billing", client="Example Bank")]),
+        ]).model_dump()
+        with TemporaryDirectory() as tmp:
+            for name in ("template1", "template3"):
+                document = Document(get_template(name).write(data, Path(tmp) / name))
+                body = document.element.body
+                text = "\n".join(body.xpath(".//w:t/text()"))
+                for fact in ("SQL, Python", "Senior QA Engineer", "Reviewed releases.",
+                             "Example Ltd", "Example Bank", "Billing"):
+                    self.assertEqual(text.count(fact), 1)
+                for label in ("Description", "Achievements", "Certifications", "Project 1:"):
+                    self.assertNotIn(label, text)
+                self.assertNotIn("• -", text)
+                if name == "template1":
+                    self.assertFalse(body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]"))
+                else:
+                    labels = [p for p in document.paragraphs if p.text in ("Project 1", "Key Contributions:")]
+                    self.assertEqual(len(labels), 2)
+                    self.assertTrue(all(p.paragraph_format.keep_with_next for p in labels))
+
     def test_clean_headers_and_keep_continuation_boundaries(self):
         raw = (
             "Taylor Example | | Page 2 of 3\nOFFICIAL: Sensitive\nTools & Technology\n"

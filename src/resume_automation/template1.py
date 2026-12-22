@@ -43,6 +43,9 @@ def extract_source(source, extractor=None):
 
 
 def render_table(data, template, destination, *, additional_details=()):
+    if hasattr(data, "candidate_name") or isinstance(data, dict) and "candidate_name" in data:
+        from .canonical_docx import write_canonical
+        return write_canonical(data, template, destination, table=True)
     # Keep ordinary outputs byte-for-byte compatible. Apply the extra hierarchy
     # and year-only periods only when the fixed master has no equivalent field.
     numbered = re.compile(r"\d+[.)]\s")
@@ -79,14 +82,11 @@ def render_table(data, template, destination, *, additional_details=()):
 
 
 def render_document(suffix, content, folder, template):
-    from .canonical_render import render_fields
+    from .canonical_render import canonical_filename
     from .resume_cache import cached_resume
 
     resume, issues = cached_resume(suffix, content)
-    data, details = render_fields(resume, table_layout=True)
-    document = render_table(
-        data, template, folder / original.resume_filename(data), additional_details=details,
-    )
+    document = render_table(resume, template, folder / canonical_filename(resume, original.resume_filename))
     return document, len(issues)
 
 

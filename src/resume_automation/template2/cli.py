@@ -42,6 +42,9 @@ def process(graph, path, approve_all=False, *, template_id=TEMPLATE2_ID):
 def _current_output(state, layout):
     if not Path(state["output_docx_path"]).is_file():
         return False
+    if state.get("canonical_version") and layout.studio and layout.studio.public_id in ("template1", "template3"):
+        if state.get("layout_version") != 2:
+            return False
     if layout.evidence_mapper:
         return Path(state["output_pdf_path"]).is_file()
     return state.get("master_digest") == sha256(layout.master.read_bytes()).hexdigest()

@@ -31,6 +31,10 @@ __all__ = [
 def resume_filename(resume):
     visible = display_resume(resume)
     role = next((p.role for p in visible.projects if p.role.strip()), "")
+    return filename_from_role(visible.full_name, role)
+
+
+def filename_from_role(full_name, role):
     role = re.split(r"\s+experience\s*:|\s*\(", role, maxsplit=1, flags=re.I)[0].strip(" –—-")
     # Use the core lead title when the resume gives a consulting designation.
     lead = re.fullmatch(r"(?:(?:Sr\.?|Senior)\s+)?(.+?\bLead)\s+Consultant", role, re.I)
@@ -41,7 +45,7 @@ def resume_filename(resume):
         part = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "", part)
         return " ".join(part.split())[:100].strip(" .")
 
-    name = clean(visible.full_name) or "Candidate Profile"
+    name = clean(full_name) or "Candidate Profile"
     stem = " - ".join(filter(None, (name, clean(role))))
     # Windows also reserves device names followed by a period.
     if re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", stem, re.I):

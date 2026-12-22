@@ -10,7 +10,7 @@ from resume_automation_template1.validation import verify as verify
 
 from . import template1
 from .paths import MASTER_TEMPLATE, OUTPUT_DIR
-from .template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE3_ID, canonical_id, get_template
 
 
 class OrchestrationState(original.OrchestrationState, total=False):
@@ -20,6 +20,7 @@ class OrchestrationState(original.OrchestrationState, total=False):
     canonical_version: int
     template_id: str
     output_pdf_path: str
+    layout_version: int
     master_digest: str
     additional_details: list[str]
     source_records: list[dict]
@@ -130,11 +131,14 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
             return old("generate", state, config)
         selected = selection(state)
         layout = get_template(selected)
-        data, details = render_fields(Resume.model_validate(state["extracted_data"]), selected == DEFAULT_TEMPLATE_ID)
+        data = Resume.model_validate(state["extracted_data"])
+        details = ()
+        if selected not in (DEFAULT_TEMPLATE_ID, TEMPLATE3_ID):
+            data, details = render_fields(data, table_layout=False)
         folder = Path(output_dir).resolve() / sha256(config["configurable"]["thread_id"].encode()).hexdigest()[:16]
         master = template_path if selected == DEFAULT_TEMPLATE_ID and template_path else layout.master
         document = layout.write(data, folder, master=master, additional_details=details)
-        result = dict(output_docx_path=str(document), master_digest=sha256(Path(master).read_bytes()).hexdigest())
+        result = dict(layout_version=2, output_docx_path=str(document), master_digest=sha256(Path(master).read_bytes()).hexdigest())
         if layout.export_cli_pdf:
             from .template2.preview import optional_preview
             preview = optional_preview(document, folder)

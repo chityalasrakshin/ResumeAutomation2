@@ -7,6 +7,9 @@ from .sources import load_source
 
 
 def render_document(suffix, content, folder, layout, *, source_only=False):
+    if layout.studio.public_id == "template3":
+        canonical, warnings = cached_resume(suffix, content)
+        return layout.write(canonical, folder), len(warnings)
     if source_only:
         source = load_source(suffix, content, preserve_layout=True)
         resume, additional_details, warnings = prepare_resume(source, None)

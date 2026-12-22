@@ -26,7 +26,6 @@ from resume_automation.paths import resolve_input_path
 from resume_automation.pipeline import _legacy_graph, build_graph, verify
 from resume_automation.presentation import display_duration, resume_filename
 from resume_automation.schema import CoforgeResumeSchema
-from resume_automation.studio.conversion import render_document
 from resume_automation.template_engine import populate_coforge_document
 from resume_automation.template_registry import TEMPLATE_REGISTRY, ResumeTemplate
 
@@ -58,9 +57,9 @@ class PipelineTests(unittest.TestCase):
         graph = _legacy_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
         with patch("resume_automation_template1.pipeline.load_source_with_docling", return_value=source):
             status = process(graph, self.source, True)
-        with patch("resume_automation.resume_cache.request_resume", return_value=canonical_payload(self.data)):
-            studio, _ = render_document(".txt", self.markdown.encode(), self.folder, bundled,
-                                        template_id="template_1")
+        from resume_automation_template1.studio import conversion as pinned
+        with patch.object(pinned, "extract_source", return_value=self.data):
+            studio, _ = pinned.render_document(".txt", self.markdown.encode(), self.folder, bundled)
         for path in (Path(status.removeprefix("Generated ")), studio):
             with self.subTest(path=path):
                 self.assertEqual(path.name, "Test Candidate - Engineer.docx")
@@ -131,7 +130,8 @@ class PipelineTests(unittest.TestCase):
         ), redirect_stdout(StringIO()):
             self.assertEqual(main(), 0)
         generated, = target.glob("*/Test Candidate - Engineer.docx")
-        self.assertEqual(len(Document(generated).tables[3:]), len(self.data["projects"]))
+        projects = [t for t in Document(generated).tables if t.cell(0, 0).text.startswith("Name of the Project")]
+        self.assertEqual(len(projects), len(self.data["projects"]))
         self.assertTrue((target / "checkpoints.sqlite").is_file())
 
     def setUp(self):

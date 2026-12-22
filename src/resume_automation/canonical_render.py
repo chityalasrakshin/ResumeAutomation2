@@ -5,6 +5,19 @@ from resume_automation_template1.schema import CoforgeResumeSchema as TableResum
 from .template2.schema import CoforgeResumeSchema as UniversalResume
 
 
+def canonical_filename(data, fallback):
+    # Older checkpoints pass the historical renderer model.
+    if isinstance(data, dict) and "candidate_name" in data:
+        from .canonical import Resume
+        data = Resume.model_validate(data)
+    if hasattr(data, "candidate_name"):
+        from .template2.presentation import filename_from_role, without_contacts
+
+        role = next((p.role for p in data.projects if p.role), "")
+        return filename_from_role(without_contacts(data, data.candidate_name), without_contacts(data, role))
+    return fallback(data)
+
+
 def project_fields(project, table_layout):
     duties = [line for bullet in project.responsibilities for line in bullet.splitlines()]
     for child in project.sub_projects if table_layout else ():

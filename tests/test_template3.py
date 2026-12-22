@@ -153,13 +153,11 @@ class Template3Tests(TestCase):
             self.assertEqual(states[0][field], states[1][field])
         self.assertNotEqual(states[0]["output_docx_path"], states[1]["output_docx_path"])
         self.assertEqual(states[1], states[2])
-        self.assertEqual(bodies[1], [
-            ("Coforge Section", "Project Experience:") if row == ("Coforge Section", "Project Details:") else row
-            for row in bodies[0]
-        ])
+        for fact in ("Builds tools.", "Certificate A", "Checked records.", "Bachelor of Science"):
+            self.assertIn(fact, [text for _, text in bodies[1]])
         self.assertEqual([text for style, text in bodies[1] if style == "Coforge Section"], [
-            "Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS",
-            "Project Experience:", "KEY ACHIEVEMENTS", "Education:",
+            "Professional Summary:", "Certifications:", "Technical Skills:",
+            "Project Experience:", "Key Achievements:", "Education:",
         ])
 
     @patch("resume_automation.canonical.request_json")
