@@ -154,12 +154,10 @@ def table_layout(doc, resume):
             rows.extend(("My Responsibilities" if i == 0 else "", duty) for i, duty in enumerate(duties))
             if rows:
                 keep_rows.append(table.rows[0])
-            for index, (field, value) in enumerate(rows):
+            for field, value in rows:
                 table._tbl.append(deepcopy(prototype))
                 _write(_cell(table, -1).paragraphs[0], field)
                 _write(_cell(table, -1, 1).paragraphs[0], value)
-                if index < len(fields) and index + 1 < len(rows):
-                    keep_rows.append(table.rows[-1])
     _remove_empty_header_footer_tables(doc)
     _flow_layout(doc, bool(resume.projects))
     heading.paragraph_format.keep_with_next = True

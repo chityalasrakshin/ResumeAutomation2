@@ -134,9 +134,10 @@ def clean_text(raw):
     lines = []
     in_skills = False
     raw = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", raw.replace("\x02", "-"))
+    raw = re.sub(r"(?<=[a-z])(?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4})", " ", raw)
     for line in raw.splitlines():
         line = line.strip()
-        if re.fullmatch(r"(?:.*?\|\s*)?page\s+\d+\s+of\s+\d+|official\s*:\s*sensitive", line, re.I):
+        if re.fullmatch(r"(?:.*\|.*?)?page\s+\d+\s+of\s+\d+|official\s*:\s*sensitive", line, re.I):
             continue
         bullet = re.match(r"(?:[-*]\s*)?" + MARKS, line)
         line = re.sub(MARKS, " ", line)
