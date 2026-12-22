@@ -9,7 +9,7 @@ _SKILL_SECTION = re.compile(
     r"(?:(?:technical|technology|key|core|primary|secondary|professional|relevant|IT)\s+)*"
     r"(?:skills?(?: sets?)?|competenc(?:y|ies)|expertise|proficienc(?:y|ies)|toolkit|toolbox)"
     r"(?:\s+(?:and|&)\s+(?:tools|technologies))?"
-    r"|areas? of expertise|core [\w &/-]+ expertise|(?:tech(?:nology)?|technical) stacks?|technical proficiencies"
+    r"|system experience|technical environment|areas? of expertise|core [\w &/-]+ expertise|(?:tech(?:nology)?|technical) stacks?|technical proficiencies"
     r"|(?:tools|methods|methodologies|technologies)\s*(?:&|and|/)\s*(?:tools|technologies|methods)",
     re.I,
 )
@@ -38,7 +38,9 @@ _EXPERIENCE_PREFIX = re.compile(
 _NARRATIVE = re.compile(
     r"^(?:strong|excellent|responsible|ability|worked|working|managed|led|designed|developed|"
     r"built|created|delivered|supported|implemented|define|ensure|coordinate|align|track|proven|"
-    r"participated|collaborated|knowledge of|experience in|no experience|not familiar)\b", re.I)
+    r"automated|configured|performed|prepared|contributed|mentored|facilitated|provided|skilled in|"
+    r"directed|executed|validated|tested|including|applied|maximizing|improving|ensuring|participated|"
+    r"collaborated|knowledge of|experience in|no experience|not familiar)\b", re.I)
 _TEST_LEVEL = (r"(?:system integration|user acceptance|factory acceptance|unit|system|acceptance|regression|"
                r"integration|cutover|smoke|performance|load|security|accessibility|end-to-end)")
 _TEST_METHOD = re.compile(rf"\b({_TEST_LEVEL}(?:(?:,\s*(?:and )?| and ){_TEST_LEVEL})*) testing\b"
@@ -90,8 +92,40 @@ def specific_modules(items):
     return list(by_code.values())
 
 
+COLUMN_LABEL = re.compile(
+    r"^(API & Automation|API Testing|Quality Engineering|Tools & CI/CD|Platforms & Practices|"
+    r"RDBMS|Test Management Tool|Repository|AI Tools|Other Tools|Data & SQL|Tools|Delivery|Testing|Oracle(?= Oracle)|Integration|Language)\s+(?=[A-Z][^:,]*,)"
+)
+
+
+def skill_rows(markdown):
+    """Join visual continuations inside skill sections before tokenizing values."""
+    rows = []
+    active = False
+    for line in markdown.splitlines():
+        label = line.strip(" #:")
+        if _SKILL_SECTION.fullmatch(label) or label == "[Skills]" or re.match(
+            r"^(?:Testing Skills|Tools|Tech Stack|Technical Environment):", line, re.I
+        ):
+            active = True
+        elif _SKILL_BOUNDARY.fullmatch(label) or DATE_RANGE.search(line):
+            active = False
+        elif active and COLUMN_LABEL.match(line):
+            line = COLUMN_LABEL.sub(r"\1: ", line)
+        elif (active and rows and line and label.casefold() not in {"domains", "testing & quality engineering"}
+              and not line.startswith("- ") and not re.search(r"[:|]", line)):
+            previous = rows[-1]
+            if (previous.startswith("- ") or previous.endswith(",") or previous.count("(") > previous.count(")")
+                    or (": " in previous and "," in previous and not previous.endswith("."))):
+                rows[-1] += " " + line.strip()
+                continue
+        rows.append(line)
+    return "\n".join(rows)
+
+
 def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
     """Recover explicit lists across sections and table cells, preserving model categories."""
+    markdown = skill_rows(markdown)
     seen_skills = {
         item.rstrip(".").casefold() for items in skills.values() for value in items for item in split_skills(value)
     }
@@ -189,7 +223,7 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
         if value:
             add_skills(active_category, value.replace("|", ","))
             # An inline field outside a block does not introduce subsequent prose.
-            if not in_skills_section and not value.endswith((",", ";")):
+            if not in_skills_section and (not value.endswith((",", ";")) or _SKILL_SECTION.fullmatch(label)):
                 active_category = ""
 
     # Use explicit lists first so terms repeated in prose retain the author's

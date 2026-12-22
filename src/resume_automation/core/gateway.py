@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import time
 from typing import Literal
 
@@ -70,7 +71,7 @@ class CustomLLM(LLM):
     fallback_api_key: SecretStr | None = None
     temperature: Literal[0.0] = 0.0
     top_p: Literal[1.0] = 1.0
-    max_tokens: int = Field(default=4000, ge=1, le=128000)
+    max_tokens: int = Field(default=16000, ge=1, le=128000)
 
     @property
     def _llm_type(self) -> str:
@@ -93,7 +94,9 @@ class CustomLLM(LLM):
             },
             "temperature": self.temperature,
             "top_p": self.top_p,
-            "max_tokens": self.max_tokens,
+            "max_tokens": (
+                max(16000, self.max_tokens) if kwargs.get("schema_name") == "CanonicalResume" else self.max_tokens
+            ),
         }
         if stop:
             payload["stop"] = stop
@@ -131,6 +134,10 @@ class CustomLLM(LLM):
             message = choice["message"]
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             raise GatewayOutputError("Invalid structured response from Coforge AI Studio.") from exc
+        if choice.get("finish_reason") == "length":
+            raise GatewayOutputError(
+                f"Truncated Coforge response (length) with max_tokens={payload['max_tokens']}. Increase MAX_TOKENS."
+            )
         if choice.get("finish_reason") not in (None, "stop"):
             raise GatewayOutputError(f"Incomplete Coforge response ({choice['finish_reason']}).")
         if (
@@ -139,7 +146,17 @@ class CustomLLM(LLM):
             or not isinstance(message.get("content"), str)
         ):
             raise GatewayOutputError("Coforge router did not provide structured content.")
-        return message["content"]
+        content = message["content"]
+        if kwargs.get("schema_name") == "CanonicalResume":
+            fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content.strip(), re.S | re.I)
+            content = fence[1] if fence else content
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as exc:
+                raise GatewayOutputError(
+                    f"Invalid or incomplete CanonicalResume JSON at character {exc.pos}: {exc.msg}"
+                ) from exc
+        return content
 
 
 def configured_llm() -> CustomLLM:
@@ -153,7 +170,7 @@ def configured_llm() -> CustomLLM:
         fallback_api_key=SecretStr(fallback)
         if (fallback := os.getenv("FALLBACK_API_KEY", "").strip())
         else None,
-        max_tokens=int(setting("MAX_TOKENS", "4000")),
+        max_tokens=int(setting("MAX_TOKENS", "16000")),
     )
 
 

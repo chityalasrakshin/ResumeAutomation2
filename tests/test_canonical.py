@@ -87,6 +87,51 @@ class CanonicalTests(TestCase):
             "documented skills.\n[Qualifications]",
         )
 
+    def test_recover_wrapped_summary_and_employer_achievements(self):
+        source = (
+            "Taylor Example\nSenior QA | Data\nPROFESSIONAL SUMMARY\n"
+            "Built systems. Tested\nreleases.\nTARGET ROLE ALIGNMENT\n- Data delivery.\n"
+            "PROFESSIONAL EXPERIENCE\nAcme\nKey Achievements\n- Released products.\n"
+            "EDUCATION\nBSc\nTECHNICAL ENVIRONMENT\nPostman | Git | SQL"
+        )
+        data = resume(summary=["Built systems.", "Tested releases.", "Senior QA | Data"],
+                      additional_info=["Data delivery.", "TECHNICAL ENVIRONMENT"])
+        verify_resume(data, source)
+        self.assertEqual(data.summary, ["Built systems.", "Tested releases."])
+        self.assertEqual(data.additional_info, [])
+        self.assertEqual(data.achievements, [])
+        self.assertEqual(data.education, ["BSc"])
+        self.assertEqual(data.skills["Tools"], ["Postman", "Git", "SQL"])
+
+    def test_repeated_highlights_and_empty_assignments(self):
+        duty = "Delivered testing for the Reel Star mobile app."
+        highlight = "Reel Star mobile app."
+        source = (
+            f"Taylor Example\nProfessional Experience\nAcme\n- {duty}\n"
+            f"Beta\nSelected Project Highlights\n- {highlight}\n- New project."
+        )
+        data = resume(projects=[
+            Project(employer="Acme", client="Acme", description=duty, responsibilities=[duty],
+                    sub_projects=[dict(title="Reel Star")]),
+            Project(employer="Beta", responsibilities=[highlight, "New project."]),
+        ])
+        verify_resume(data, source)
+        first, second = data.projects
+        self.assertEqual(first.responsibilities, [duty])
+        self.assertEqual(first.description, "")
+        self.assertEqual(first.client, "")
+        self.assertEqual(first.sub_projects, [])
+        self.assertEqual(second.responsibilities, ["New project."])
+
+    def test_inline_tool_list_stops_before_project_duties(self):
+        data = resume()
+        verify_resume(data, (
+            "Taylor Example\nTech Stack: Postman, GitHub Copilot (Chat,\nAgent mode), SQL\n"
+            "- Tested core workflows, including customer onboarding, order management.\n"
+            "- Directed accessibility checks, maximizing test coverage across critical digital journeys."
+        ))
+        self.assertEqual(data.skills, {"Technical Skills": ["Postman", "GitHub Copilot (Chat, Agent mode)", "SQL"]})
+
     def test_verify_products_domains_and_aliases(self):
         raw = (
             "Taylor Example\nSkills\nTools: SOAP UI, SoapUI, TestRail, Test Rail, HP- ALM, ALM, "

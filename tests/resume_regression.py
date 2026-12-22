@@ -21,7 +21,7 @@ from resume_automation.compat.table.presentation import project_date_key
 from resume_automation.core.cache import cached_resume
 from resume_automation.core.extractor import request_json
 from resume_automation.core.sources import load_source
-from resume_automation.core.validation import dates, skill_key
+from resume_automation.core.validation import dates, skill_key, supported
 from resume_automation.studio.conversion import convert
 from resume_automation.templates.renderer import write_canonical
 
@@ -150,12 +150,16 @@ def source_inventory(path, source, resume):
                 errors.append("Incomplete description for " + identity)
     if candidate == "suja":
         for n in [*range(63, 69), *range(89, 95)]:
-            title, description = lines[n - 1].lstrip("? ").split(":", 1)
-            if not any(
-                compact(title) == compact(e.title) and compact(description) == compact(e.description)
-                for e in entries
-            ):
-                errors.append(f"Missing project title or description from line {n}")
+            engagements = re.split(r"(?<=\.)\s+(?=[\w.& -]+ \([^()\d]+\):)", lines[n - 1].lstrip("? •"))
+            if n == 93 and len(engagements) != 3:
+                errors.append("Expected three client engagements on line 93")
+            for engagement in engagements:
+                title, description = engagement.split(":", 1)
+                if not any(
+                    compact(title) == compact(e.title) and compact(description) == compact(e.description)
+                    for e in entries
+                ):
+                    errors.append(f"Missing project title or description from line {n}: {title}")
         for n, identity in [(51, "Registry systems"), (71, "Enterprise CRMoD and App User")]:
             if not any(
                 e.title == identity and dates(e.duration) == dates(lines[n - 1]) and e.description
@@ -183,19 +187,43 @@ def audit_source(r, source):
     skills = [s for values in r.skills.values() for s in values]
     flat = " ".join(source.split())
     for s in skills:
-        if not re.search(r"(?<!\w)" + re.escape(s) + r"(?!\w)", flat, re.I):
+        if not supported(s, flat):
             failures.append("Unsupported skill " + s)
+        if s.count("(") != s.count(")") or re.search(
+            r"\b(?:and|using|across)$|^(?:API & Automation Java|Testing Functional|Language C|"
+            r"maximizing test coverage|Tested core|Directed accessibility|including customer)\b",
+            s,
+            re.I,
+        ):
+            failures.append("Broken skill " + s)
     for value in duplicates(map(skill_key, skills)):
         failures.append("Duplicate skill " + value)
-    for field in ("education", "achievements"):
+    for field in ("education", "achievements", "summary"):
         if duplicates(compact(v).strip(".") for v in getattr(r, field)):
             failures.append("Duplicate " + field)
     entries = [e for p in r.projects for e in [p, *p.sub_projects]]
+    for entry in entries:
+        if entry.title and any(compact(entry.title) == compact(v) for v in entry.responsibilities):
+            failures.append("Repeated assignment title " + entry.title)
+        if entry.description and any(
+            compact(entry.description) == compact(v) for v in entry.responsibilities
+        ):
+            failures.append("Repeated project description " + entry.title)
+    for value in r.additional_info + r.summary:
+        if re.search(
+            r"linkedin\.com|github\.com|\b[\w-]+\.com(?:\.au)?\b|^declaration:|"
+            r"^technical environment|^target role alignment|^tech stack:",
+            value,
+            re.I,
+        ):
+            failures.append("Leaked contact or section " + value[:50])
     if not r.candidate_name or compact(r.candidate_name) not in compact(source):
         failures.append("Missing or unsupported candidate name")
     if LEAK.search(r.model_dump_json()) or "[Skills]" in r.skills:
         failures.append("Header or footer in JSON")
     for p in r.projects:
+        if p.employer and compact(p.employer) == compact(p.client):
+            failures.append("Duplicate employer and client " + p.employer)
         if not (p.employer or p.client):
             failures.append("Missing organization")
         for child in p.sub_projects:
@@ -277,7 +305,7 @@ def expected_units(r, table):
                     ("Description" if table else "Project Description", e.description),
                 ]:
                     if value:
-                        yield field + (" " if table else ": ") + value, False
+                        yield field + (" " if table else ": ") + value, table and bool(e.responsibilities)
                 if e.responsibilities:
                     if not table:
                         yield "Key Contributions:", True
@@ -324,6 +352,16 @@ def audit_pdf(docpath, sheets, r, table):
             failures.append(f"Orphan on page {i}: {lines[-1]}")
     if table:
         for t in doc.tables:
+            if t.cell(0, 0).text == "Technical Skills":
+                for row in t.rows[1:]:
+                    runs = row.cells[0].paragraphs[0].runs
+                    if (
+                        len(runs) < 2
+                        or not runs[0].bold
+                        or not runs[0].text.endswith(":")
+                        or any(run.bold for run in runs[1:])
+                    ):
+                        failures.append("Incorrect Technical Skills bolding")
             for row in t.rows:
                 cells = list(dict.fromkeys(c._tc for c in row.cells))
                 values = [" ".join(c.xpath(".//w:t/text()")) for c in cells]

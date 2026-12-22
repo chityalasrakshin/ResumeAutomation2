@@ -12,6 +12,25 @@ from resume_automation.studio.uploads import Upload
 
 
 class RecoveryTests(TestCase):
+    def test_metadata_only_files_table_upgrades_on_startup(self):
+        store = Store(replace(self.store.settings, directory=self.root / "older-install"))
+        store.path.parent.mkdir()
+        with store.connection(write=True) as db:
+            db.execute("""CREATE TABLE files (
+                batch TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+                slot INTEGER NOT NULL, name TEXT NOT NULL, suffix TEXT NOT NULL,
+                output_name TEXT, warnings INTEGER, error TEXT, PRIMARY KEY(batch, slot)
+            )""")
+        store.initialize()
+        store.initialize()
+        batch = store.submit("owner", "upload", [Upload("resume.txt", ".txt", b"resume")])
+        self.assertEqual(store.source(batch, 1)["source"], b"resume")
+        claimed, lease = store.claim()
+        self.assertEqual(claimed, batch)
+        store.save(batch, lease, 1, "resume.docx", b"word", b"pdf", 0)
+        self.assertEqual(store.artifact(batch, "owner", 1, preview=False)[1], b"word")
+        self.assertEqual(store.artifact(batch, "owner", 1, preview=True)[1], b"pdf")
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

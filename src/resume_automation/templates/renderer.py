@@ -155,6 +155,17 @@ def table_layout(doc, resume):
                 if re.match(r"^\d+[.)]\s", entry):
                     kind = "plain"
                 _fill(_cell(table, -1), [(entry, kind)], numbers)
+                if kind == "category":
+                    paragraph = _cell(table, -1).paragraphs[0]
+                    run = paragraph.runs[-1]
+                    category, separator, items = run.text.partition(": ")
+                    run.bold = bool(separator)
+                    if separator:
+                        run.text = category + ":"
+                        value_run = paragraph.add_run(" " + items)
+                        value_run.font.name = run.font.name
+                        value_run.font.size = run.font.size
+                        value_run.bold = False
                 if title == "Certifications" and index < len(entries) - 1:
                     keep_rows.append(table.rows[-1])
             continue
@@ -174,6 +185,8 @@ def table_layout(doc, resume):
                 table._tbl.append(deepcopy(prototype))
                 _write(_cell(table, -1).paragraphs[0], field)
                 _write(_cell(table, -1, 1).paragraphs[0], value)
+                if field and field != "My Responsibilities":
+                    keep_rows.append(table.rows[-1])
     _remove_empty_header_footer_tables(doc)
     _flow_layout(doc, bool(resume.projects))
     heading.paragraph_format.keep_with_next = True

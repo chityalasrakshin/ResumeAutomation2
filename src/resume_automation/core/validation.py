@@ -6,7 +6,12 @@ from collections import defaultdict
 from resume_automation.compat.universal.schema import ProjectBlock, split_skills
 from resume_automation.core.cleaning import HEADINGS, clean_text
 from resume_automation.core.evidence.overviews import match_sections, sections
-from resume_automation.core.evidence.skill_lists import is_skill_heading, recover_skill_lists
+from resume_automation.core.evidence.skill_lists import (
+    _NARRATIVE,
+    is_skill_heading,
+    recover_skill_lists,
+    skill_rows,
+)
 from resume_automation.core.experience import role_header, work_entries
 from resume_automation.core.schema import Assignment, Project
 from resume_automation.templates.template2.presentation import DATE_RANGE, display_duration
@@ -38,6 +43,8 @@ def unique(values):
 def grounded(values, source, issues, field):
     result = []
     for value in unique(values):
+        if value.isdecimal():
+            continue
         # Compare content across visual line breaks and table delimiters.
         tokens = re.findall(r"[\w+#]+", value.casefold())
         if tokens and supported(" ".join(tokens), source):
@@ -62,6 +69,21 @@ def responsibilities(values, source, issues):
 
 def supported(value, text):
     # Keep product punctuation and token boundaries (AP must not match SAP).
+    if not value:
+        return False
+    value = " ".join(value.split())
+    text = " ".join(text.split())
+    if any(mark in value for mark in "(),"):
+        value = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", value)
+        text = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", text)
+    if re.fullmatch(r"[\w-]+ testing", value, re.I):
+        level = value.split()[0]
+        if re.search(
+            r"\b" + re.escape(level) + r"(?:,\s*| and )(?:(?:[\w-]+,\s*)*(?:and )?[\w-]+) testing\b",
+            text,
+            re.I,
+        ):
+            return True
     return bool(value and re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.I))
 
 
@@ -75,7 +97,7 @@ def skill_key(item):
 def verified_skills(categories, text, issues):
     # A pipe-separated bullet can wrap in the middle of a product name.
     skill_lines = []
-    for line in text.splitlines():
+    for line in skill_rows(text).splitlines():
         if (
             skill_lines
             and skill_lines[-1].startswith("- ")
@@ -87,14 +109,19 @@ def verified_skills(categories, text, issues):
             skill_lines[-1] += " " + line
         else:
             skill_lines.append(line)
+    evidence = text
     text = "\n".join(skill_lines)
     explicit = defaultdict(list)
     active = False
     category = ""
     for line in text.splitlines():
+        if line.startswith("- ") and category and ":" not in line and "|" not in line:
+            category = ""
         line = line.strip("- ")
         if re.fullmatch(
-            r"\[Skills\]|(?:technical|key|core|professional) skills|skills", line.rstrip(":"), re.I
+            r"\[Skills\]|(?:technical|key|core|professional) skills|skills|system experience|technical environment|core competencies",
+            line.rstrip(":"),
+            re.I,
         ):
             active, category = True, ""
             continue
@@ -133,6 +160,15 @@ def verified_skills(categories, text, issues):
     result = defaultdict(list)
     seen = set()
     for label, values in [*explicit.items(), *categories.items(), *recovered.items()]:
+        if label.casefold() == "skill sets / testing methodology":
+            # This section mixes named methods with descriptions of work.
+            # Recover quoted product names from usage statements independently.
+            values = [
+                v
+                for v in values
+                if len(v.split()) <= 4
+                and not re.search(r"^(?:and|with|for|across)\b|[,;]|\b(?:using|within|across)\b", v, re.I)
+            ]
         label = label.strip(" :")
         if label.casefold() in {"[skills]", "tools & technologies", "tools & technology"}:
             label = "Tools"
@@ -143,6 +179,8 @@ def verified_skills(categories, text, issues):
         if (
             not label
             or "|" in label
+            or re.search(r"[,;:]", label)
+            or len(label.split()) > 8
             or corrupted
             or any(label.casefold().endswith(" " + h) for h in HEADINGS)
             or not (
@@ -165,17 +203,34 @@ def verified_skills(categories, text, issues):
         ):
             label = "Skills"
         for value in values:
+            if _NARRATIVE.match(value):
+                continue
             for item in (s for part in value.split("|") for s in split_skills(part)):
+                item = " ".join(item.split())
                 item = item.strip(" .") if not item.startswith(".") else item.strip()
+                item = re.sub(r"\s+etc$", "", item, flags=re.I)
                 if item.casefold() in {"domains", "testing & quality engineering", "[skills]"}:
                     continue
                 if ":" in item and item.partition(":")[0] in explicit:
                     item = item.partition(":")[2].strip()
-                if not supported(item, text):
+                for column in explicit:
+                    if item.startswith(column + " ") and item[len(column) + 1 :] in explicit[column]:
+                        item = item[len(column) + 1 :]
+                        break
+                if item.isdecimal() or item.count("(") != item.count(")"):
+                    continue
+                if any(key(item) != key(v) and supported(item, v) for v in explicit.get(label, [])):
+                    if value in categories.get(label, []) and not any(
+                        key(item) == key(v) for v in explicit[label]
+                    ):
+                        continue
+                if _NARRATIVE.match(item) or (len(item.split()) > 10 and "(" not in item):
+                    continue
+                if not supported(item, evidence):
                     # Keep the stated base product if the model supplied unsupported qualifiers.
                     base = item.partition("(")[0].strip()
                     issues.append(f"Unsupported skill: {item}")
-                    if base == item or not supported(base, text):
+                    if base == item or not supported(base, evidence):
                         continue
                     item = base
                 token = skill_key(item)
@@ -292,6 +347,102 @@ def recover_assignments(resume, text):
                 )
 
 
+def recover_named_assignments(resume, text):
+    projects = resume.projects
+    parent = None
+    inventory = False
+    in_experience = False
+    employer_achievements = False
+    lines = text.splitlines()
+    for index, raw in enumerate(lines):
+        line = raw.removeprefix("- ").strip()
+        heading = line.casefold().rstrip(":")
+        if heading in {"professional experience", "experience", "work history", "employment history"}:
+            in_experience = True
+        elif heading in {
+            "education",
+            "certifications",
+            "languages",
+            "professional development",
+            "additional information",
+            "[qualifications]",
+        }:
+            in_experience = False
+            parent = None
+            continue
+        owners = [
+            p
+            for p in projects
+            if p.employer and not raw.startswith("- ") and line.casefold().startswith(p.employer.casefold())
+        ]
+        if owners:
+            parent = owners[0] if len(owners) == 1 else None
+            inventory = False
+            employer_achievements = False
+            continue
+        if parent is None:
+            continue
+        if line.casefold() in {"[projects]", "key projects"}:
+            inventory = True
+            employer_achievements = False
+            continue
+        if not raw.startswith("- "):
+            inventory = False
+        if in_experience and heading in {"key achievements", "achievements"}:
+            employer_achievements = True
+            continue
+        if employer_achievements and raw.startswith("- "):
+            for achievement in resume.achievements[:]:
+                if key(achievement).startswith(key(line)):
+                    parent.responsibilities = unique([*parent.responsibilities, achievement])
+                    resume.achievements.remove(achievement)
+            continue
+        dated = re.fullmatch(r"([^:()]+) \(([^()]+)\)(?::\s*(.+))?", line)
+        records = []
+        if dated and DATE_RANGE.fullmatch(dated[2]):
+            desc = dated[3] or ""
+            if not desc and index + 1 < len(lines) and lines[index + 1].startswith("- "):
+                desc = lines[index + 1][2:]
+            # Some replies turn each clause of the overview into a title.
+            parent.sub_projects = [
+                child
+                for child in parent.sub_projects
+                if child.description
+                or child.responsibilities
+                or child.client
+                or ":" not in child.title
+                or not supported(child.title, desc)
+            ]
+            records.append((dated[1], dated[2], desc))
+        elif inventory and ":" in line:
+            for part in re.split(r"(?<=\.)\s+(?=[\w.& -]+ \([^()\d]+\):)", line):
+                title, _, desc = part.partition(":")
+                records.append((title, "", desc.strip()))
+        for title, duration, desc in records:
+            child = next(
+                (
+                    e
+                    for e in parent.sub_projects
+                    if e.title in (title, title + " (" + duration + ")")
+                    or e.title.startswith(title + ": ")
+                    or e.client == title
+                    or (e.title and title.startswith(e.title + " (") and not e.title.endswith(")"))
+                ),
+                None,
+            )
+            if child is None:
+                child = Assignment(title=title)
+                parent.sub_projects.append(child)
+            child.title = title
+            child.duration = duration or child.duration
+            child.description = desc or child.description
+            if parent.description in (line, desc):
+                parent.description = ""
+            parent.responsibilities = [
+                v for v in parent.responsibilities if v not in (line, desc, title + ": " + desc)
+            ]
+
+
 def recover_descriptions(resume, text, tables, issues):
     entries = [e for p in resume.projects for e in [p, *p.sub_projects]]
     identities = [
@@ -385,7 +536,9 @@ def recover_role_fields(projects, text):
         elif (
             sep
             or dates(line)
-            or re.fullmatch(r"education|certifications|skills|experience|achievements|\[.+\]", line, re.I)
+            or re.fullmatch(
+                r"education|certifications|skills|experience|(?:key )?achievements|\[.+\]", line, re.I
+            )
         ):
             flush()
             reading_duties = False
@@ -475,11 +628,39 @@ def recover_sections(resume, text):
         "languages known": "languages",
     }
     active = ""
+    experience = False
+    pending = []
+
+    def flush():
+        if pending:
+            value = " ".join(pending)
+            values = getattr(resume, active)
+            claimed = [v for field in set(labels.values()) if field != active for v in getattr(resume, field)]
+            if key(value) not in {key(v) for v in claimed} and key(value) not in key(" ".join(values)):
+                values.append(value)
+            pending.clear()
+
     for line in text.splitlines():
         heading = line.strip(" #:").casefold()
+        if heading in {"work history", "professional experience", "employment history", "experience"}:
+            experience = True
+        elif heading in {
+            "education",
+            "certifications",
+            "languages",
+            "professional development",
+            "additional information",
+            "[qualifications]",
+        }:
+            experience = False
         if heading in labels:
+            flush()
+            if experience and labels[heading] == "achievements":
+                active = ""
+                continue
             active = labels[heading]
         elif heading in {
+            "technical environment",
             "work history",
             "target role alignment",
             "core competencies",
@@ -488,6 +669,7 @@ def recover_sections(resume, text):
             "professional experience",
             "career highlights",
         } or (active and (dates(line) and active != "education" or re.search(r"\(clients?\s*:", line, re.I))):
+            flush()
             active = ""
         elif line and (
             line.startswith("[")
@@ -497,19 +679,52 @@ def recover_sections(resume, text):
                 re.I,
             )
         ):
+            flush()
             active = ""
         elif active and line:
-            value = line.removeprefix("- ").strip()
-            values = getattr(resume, active)
-            claimed = [v for field in set(labels.values()) if field != active for v in getattr(resume, field)]
-            if key(value) not in {key(v) for v in claimed} and not any(
-                key(value) in key(existing) for existing in values
-            ):
-                values.append(value)
+            if line.startswith("- ") or active not in {"summary", "achievements"}:
+                flush()
+            pending.append(line.removeprefix("- ").strip())
+    flush()
+
+
+def remove_repeated_highlights(projects, text):
+    """A highlights list can be attached to the last employer by the extractor."""
+    highlights = set()
+    reading = False
+    for line in text.splitlines():
+        if line.casefold() in {"[projects]", "selected project highlights"}:
+            reading = True
+        elif reading and line.startswith("- "):
+            highlights.add(key(line[2:]))
+        elif line:
+            reading = False
+    if not highlights:
+        return
+    entries = [entry for project in projects for entry in (project, *project.sub_projects)]
+    details = [
+        value
+        for entry in entries
+        for value in (entry.description, *entry.responsibilities)
+        if value and key(value) not in highlights
+    ]
+    for entry in entries:
+        if key(entry.title) in highlights and supported(entry.title.rstrip("."), entry.description):
+            entry.title = ""
+        for duty in entry.responsibilities[:]:
+            if key(duty) not in highlights:
+                continue
+            # Match a distinctive trailing phrase when the introduction differs.
+            words = duty.rstrip(".").split()
+            phrase = " ".join(words[-8:]) if len(words) >= 8 else duty.rstrip(".")
+            if any(supported(phrase, detail) for detail in details):
+                entry.responsibilities.remove(duty)
 
 
 def verify_resume(resume, text, tables=()):
     issues = []
+    # A wrapped client list is part of the dated role header.
+    text = re.sub(r"\(clients?\s*:[^)]+\)", lambda m: " ".join(m[0].split()), text, flags=re.I)
     group_client_assignments(resume.projects, text)
     recover_role_fields(resume.projects, text)
     recover_sections(resume, text)
@@ -537,6 +752,38 @@ def verify_resume(resume, text, tables=()):
         and not re.search(r"profile|resume|summary|curriculum|skills", fallback_name, re.I)
     ):
         resume.candidate_name = fallback_name
+    # Restrict header and alignment exclusions to their actual source spans.
+    header = re.split(
+        r"^(?:professional summary|profile summary|profile|summary|technical skills|work history|professional experience)\s*:?\s*$",
+        text,
+        maxsplit=1,
+        flags=re.I | re.M,
+    )
+    excluded = header[0] if len(header) > 1 else ""
+    alignment = re.search(r"^TARGET ROLE ALIGNMENT\s*\n((?:- [^\n]*\n?)+)", text, re.M | re.I)
+    if alignment:
+        excluded += "\n" + alignment[0]
+    for field in ("summary", "additional_info"):
+        setattr(resume, field, [v for v in getattr(resume, field) if not supported(v, excluded)])
+    for index in range(len(resume.education) - 1, 0, -1):
+        program, detail = resume.education[index - 1 : index + 1]
+        if (
+            "program" in program.casefold()
+            and detail.endswith(".")
+            and supported(program + " " + detail, source_words)
+        ):
+            resume.education[index - 1 : index + 1] = [program + " " + detail]
+    seen_sentences = set()
+    summary = []
+    for paragraph in resume.summary:
+        fresh = []
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph):
+            if key(sentence) not in seen_sentences:
+                fresh.append(sentence)
+                seen_sentences.add(key(sentence))
+        if fresh:
+            summary.append(" ".join(fresh))
+    resume.summary = summary
     projects = []
     for project in resume.projects:
         for entry in [project, *project.sub_projects]:
@@ -563,11 +810,15 @@ def verify_resume(resume, text, tables=()):
                 if supported(project.title, line):
                     project.duration = dates(line)[0]
     # Separate dated initiatives can share a single, explicitly dated employer heading.
-    by_role = defaultdict(list)
+    by_employer = defaultdict(list)
     for project in projects:
-        if project.employer and project.role and project.title:
-            by_role[(project.employer, project.role)].append(project)
-    for (employer, role), group in by_role.items():
+        if project.employer and project.title:
+            by_employer[project.employer].append(project)
+    for employer, group in by_employer.items():
+        roles = {p.role for p in group if p.role}
+        if len(roles) != 1:
+            continue
+        role = next(iter(roles))
         if len(group) < 2:
             continue
         headings = [
@@ -588,6 +839,28 @@ def verify_resume(resume, text, tables=()):
                 projects.remove(project)
     resume.projects = group_projects(projects)
     for project in resume.projects:
+        for match in re.finditer(r"\(clients?\s*:\s*([^)]+)\)", source_words, re.I):
+            clients = match[1].strip()
+            context = source_words[max(0, match.start() - 120) : match.end() + 120]
+            if project.employer and not supported(project.employer, context):
+                continue
+            listed = []
+            for child in project.sub_projects:
+                name = re.sub(r"^clients?\s*:\s*", "", child.title, flags=re.I)
+                if supported(name or child.client, clients):
+                    listed.append(child)
+            if project.title.endswith(match[0]) and key(project.title.removesuffix(match[0])) == key(
+                project.role
+            ):
+                project.title = ""
+            elif not listed:
+                continue
+            project.client = clients
+            for child in listed:
+                project.responsibilities = unique(
+                    [*project.responsibilities, child.description, *child.responsibilities]
+                )
+                project.sub_projects.remove(child)
         # Names listed together on one client line are part of the role.
         for child in project.sub_projects[:]:
             if (
@@ -600,18 +873,68 @@ def verify_resume(resume, text, tables=()):
             ):
                 project.responsibilities = unique(project.responsibilities + child.responsibilities)
                 project.sub_projects.remove(child)
+    recover_named_assignments(resume, text)
+    # Reconcile duties after moving employer achievements out of the global list.
+    for parent in resume.projects:
+        shared = {key(duty) for duty in parent.responsibilities}
+        for child in parent.sub_projects:
+            child.responsibilities = [duty for duty in child.responsibilities if key(duty) not in shared]
     verify_periods(resume.projects, text, issues)
     resume.additional_info = [
         v for v in unique(resume.additional_info) if not re.match(r"^(?:phone|mobile|e-?mail)\s*:", v, re.I)
     ]
     for project in resume.projects:
+        for child in project.sub_projects:
+            if child.title:
+                child.responsibilities = [
+                    duty for duty in child.responsibilities if key(duty) != key(child.title)
+                ]
+        project.sub_projects = [
+            child
+            for child in project.sub_projects
+            if child.duration
+            or child.description
+            or child.responsibilities
+            or not any(supported(child.title, duty) for duty in project.responsibilities)
+        ]
         captions = [
             c
             for c in project.sub_projects
-            if c.title and not any((c.role, c.client, c.duration, c.description, c.responsibilities))
+            if c.title
+            and c.role in ("", project.role)
+            and not any((c.client, c.duration, c.description, c.responsibilities))
         ]
         project.responsibilities = unique([*project.responsibilities, *(c.title for c in captions)])
+        if key(project.client) == key(project.employer):
+            project.client = ""
+        for entry in [project, *project.sub_projects]:
+            entry.responsibilities = [
+                v
+                for v in entry.responsibilities
+                if not any(other != v and supported(v.rstrip("."), other) for other in entry.responsibilities)
+            ]
+            if any(key(entry.description) == key(v) for v in entry.responsibilities):
+                entry.description = ""
+        if project.sub_projects:
+            for child in project.sub_projects:
+                if child.client and supported(child.client, child.title):
+                    child.client = ""
         project.sub_projects = [c for c in project.sub_projects if c not in captions]
+    remove_repeated_highlights(resume.projects, text)
+    duties = [v for p in resume.projects for e in [p, *p.sub_projects] for v in e.responsibilities]
+    duty_text = " ".join(duties)
+    resume.achievements = [v for v in resume.achievements if not supported(v, duty_text)]
+    resume.additional_info = [
+        v
+        for v in resume.additional_info
+        if not re.search(
+            r"\b(?:linkedin|github|declaration)\s*:|\b[\w-]+\.(?:com|net|org|au)\b|"
+            r"\b(?:VIC|NSW|QLD|SA|WA|TAS|ACT|NT)\s+\d{4}\b|"
+            r"^(?:technical environment|tech stack|target role alignment|professional summary)(?:\s*:|$)",
+            v,
+            re.I,
+        )
+    ]
     # Keep contact details in their dedicated private fields. The public facts in
     # the cache should be identical to the facts passed on to both renderers.
     from resume_automation.compat.table.presentation import without_contacts
@@ -750,6 +1073,8 @@ def group_projects(projects):
     for p in result:
         children = {}
         for child in p.sub_projects:
+            if child.duration and dates(child.duration) == dates(p.duration) and dates(p.duration):
+                child.duration = ""
             identity = (key(child.title), key(child.client), key(child.role), key(child.duration))
             if identity in children:
                 existing = children[identity]

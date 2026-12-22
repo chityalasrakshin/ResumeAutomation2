@@ -16,6 +16,11 @@ Preserve numbered substeps as newline-separated numbered lines within their pare
 Join narrative soft wraps and retain unbulleted continuations. Separate skill lines are separate
 items unless clearly wrapped. Preserve skill categories and domain distinctions. Include tools
 and modules from project descriptions. Never expand abbreviated products or cloud services.
+Ignore name/contact banners, role subtitles, target role alignment and declarations. Put technical
+environment lists in skills. Copy skill names only, excluding category prefixes and narrative
+clauses. Keep parenthetical lists intact. Merge selected project highlights with overlapping duties.
+Keep employer achievements on their project. Extract dated assignments and each Client (Location):
+engagement separately, with dates only in duration. Keep education descriptions with their program.
 Use empty strings, arrays or null for absent facts. Never include section headings as content."""
 
 

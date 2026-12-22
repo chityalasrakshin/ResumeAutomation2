@@ -55,8 +55,10 @@ class Store:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
-            if "error" not in {r["name"] for r in db.execute("PRAGMA table_info(files)")}:
-                db.execute("ALTER TABLE files ADD COLUMN error TEXT")
+            file_columns = {r["name"] for r in db.execute("PRAGMA table_info(files)")}
+            for name, kind in (("source", "BLOB"), ("document", "BLOB"), ("preview", "BLOB"), ("error", "TEXT")):
+                if name not in file_columns:
+                    db.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
             batch_columns = {r["name"] for r in db.execute("PRAGMA table_info(batches)")}
             if "active_slot" not in batch_columns:
                 db.execute("ALTER TABLE batches ADD COLUMN active_slot INTEGER")
