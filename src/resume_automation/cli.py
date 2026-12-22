@@ -43,7 +43,7 @@ def discover(folder):
 
 
 def process(graph, path, approve_all=False, *, template_id=DEFAULT_TEMPLATE_ID):
-    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
+    if graph.name != "canonical_resume" and canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
         return original_cli.process(graph, path, approve_all)
     from .template2.cli import process as process_universal
 
@@ -80,6 +80,9 @@ def _convert_single(graph, files, args):
 
 def _corrected_payload(path, pending, selected):
     raw = path.read_text(encoding="utf-8-sig")
+    if pending.get("canonical_version"):
+        from .canonical import Resume
+        return Resume.model_validate_json(raw).model_dump()
     if "source_records" in pending:
         return json.loads(raw)
     if canonical_id(selected) == DEFAULT_TEMPLATE_ID:

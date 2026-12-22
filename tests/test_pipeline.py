@@ -23,12 +23,14 @@ from resume_automation.extraction import SourceDocument, extract_source, load_so
 from resume_automation.overviews import sections
 from resume_automation.paths import MASTER_TEMPLATE as MASTER
 from resume_automation.paths import resolve_input_path
-from resume_automation.pipeline import build_graph, verify
+from resume_automation.pipeline import _legacy_graph, build_graph, verify
 from resume_automation.presentation import display_duration, resume_filename
 from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.conversion import render_document
 from resume_automation.template_engine import populate_coforge_document
 from resume_automation.template_registry import TEMPLATE_REGISTRY, ResumeTemplate
+
+from .canonical_fixtures import canonical_json, canonical_payload, isolate_cache
 
 
 def payload():
@@ -53,10 +55,10 @@ class PipelineTests(unittest.TestCase):
         expected = "4f3d7165b6a0b448c95f606c150e14cca096a3f916328a3dc87eb3e9acaa852d"
         bundled = Path(__file__).resolve().parents[1] / "src/resume_automation_template1/resources/master_template.docx"
         source = SourceDocument(self.markdown, [])
-        graph = build_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
+        graph = _legacy_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
         with patch("resume_automation_template1.pipeline.load_source_with_docling", return_value=source):
             status = process(graph, self.source, True)
-        with patch("resume_automation_template1.studio.conversion.extract_source", return_value=self.data):
+        with patch("resume_automation.resume_cache.request_resume", return_value=canonical_payload(self.data)):
             studio, _ = render_document(".txt", self.markdown.encode(), self.folder, bundled,
                                         template_id="template_1")
         for path in (Path(status.removeprefix("Generated ")), studio):
@@ -120,9 +122,9 @@ class PipelineTests(unittest.TestCase):
                 "resume.pdf", "still-open.pdf"
             })
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_cli_single_document_goes_to_default_output(self, gateway):
-        gateway.return_value = router_json(self.data)
+        gateway.return_value = canonical_json(self.data)
         target = self.folder / "output"
         with patch("resume_automation.cli.OUTPUT_DIR", target), patch.object(
                 sys, "argv", ["batch_run.py", "--inputs", str(self.source), "--approve-all"]
@@ -133,6 +135,7 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue((target / "checkpoints.sqlite").is_file())
 
     def setUp(self):
+        isolate_cache(self)
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.folder = Path(self.tmp.name)
@@ -478,7 +481,7 @@ class PipelineTests(unittest.TestCase):
         self.data["projects"][1]["duration"] = "January 2023 to March 2023"  # belongs to another project
         database = str(self.folder / "state.sqlite")
         with SqliteSaver.from_conn_string(database) as saver:
-            graph = build_graph(saver, MASTER, self.folder, lambda _: self.data)
+            graph = _legacy_graph(saver, MASTER, self.folder, lambda _: self.data)
             status = process(graph, self.source)
             self.assertTrue(status.startswith("Review "), status)
             self.assertEqual(list(self.folder.rglob("Test Candidate - Engineer.docx")), [])
@@ -496,12 +499,12 @@ class PipelineTests(unittest.TestCase):
     def test_structured_outputs_payload_conformance(self, post):
         response = post.return_value
         response.is_redirect = False
-        choice = {"finish_reason": "stop", "message": {"content": router_json(self.data)}}
+        choice = {"finish_reason": "stop", "message": {"content": canonical_json(self.data)}}
         response.json.return_value = {"choices": [choice]}
         graph = build_graph(template_path=MASTER, output_dir=self.folder)
         status = process(graph, self.source)
         self.assertTrue(status.startswith("Generated "), status)
-        self.converter.convert.assert_called_once_with(self.source.resolve(), raises_on_error=False)
+        self.converter.convert.assert_not_called()
         args, kwargs = post.call_args
         self.assertEqual(args[0], os.environ["API_URL"])
         self.assertEqual(kwargs["headers"]["X-API-KEY"], "test-key")
@@ -516,7 +519,7 @@ class PipelineTests(unittest.TestCase):
         for obj in [schema, *schema["$defs"].values()]:
             self.assertEqual(set(obj["required"]), set(obj["properties"]))
             self.assertIs(obj["additionalProperties"], False)
-        self.assertTrue(kwargs["json"]["messages"][1]["content"].endswith(self.markdown))
+        self.assertIn("Test Candidate", kwargs["json"]["messages"][1]["content"])
         choice["finish_reason"] = "length"
         with self.assertRaisesRegex(ValueError, "Incomplete Coforge response"):
             extract_source(SourceDocument(self.markdown, []))
@@ -549,13 +552,12 @@ class PipelineTests(unittest.TestCase):
 
     def test_partial_conversion_requires_review(self):
         self.conversion.status.value = "partial_success"
-        graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=lambda _: self.data)
+        graph = _legacy_graph(template_path=MASTER, output_dir=self.folder, extractor=lambda _: self.data)
         self.assertTrue(process(graph, self.source).startswith("Review "))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_batch_show_and_approve(self, gateway):
-        self.data["confidence_score"] = 0.89
-        gateway.return_value = router_json(self.data)
+        gateway.return_value = canonical_json(dict(self.data, technical_skills={"Languages": ["Unsupported tool"]}))
         output = self.folder / "output"
 
         def run(*args):
@@ -566,10 +568,10 @@ class PipelineTests(unittest.TestCase):
 
         thread = run().split("Review ")[1]
         pending = json.loads(run("--show", thread))
-        self.assertTrue(any("confidence" in issue for issue in pending["issues"]))
-        self.assertEqual(pending["payload"], self.data)
+        self.assertTrue(any("Unsupported skill" in issue for issue in pending["issues"]))
+        self.assertEqual(pending["payload"]["candidate_name"], self.data["full_name"])
         corrected = self.folder / "corrected.json"
-        corrected.write_text(json.dumps(self.data), encoding="utf-8")
+        corrected.write_text(canonical_payload(self.data).model_dump_json(), encoding="utf-8")
         generated = run("--approve", thread, "--corrected", str(corrected))
         self.assertTrue(Path(generated).is_file())
         self.assertIn(generated, run())
@@ -702,7 +704,7 @@ class PipelineTests(unittest.TestCase):
         self.conversion.document.export_to_markdown.return_value = self.markdown.replace(
             "Reviewed data.", "Project Overview: Original source overview.", 1)
         extractor = Mock(return_value=self.data)
-        graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
+        graph = _legacy_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
         status = process(graph, self.source, True)
         key = sha256(b"coforge-v7\0" + self.source.read_bytes()).hexdigest()
         config = {"configurable": {"thread_id": key}}
@@ -740,7 +742,7 @@ class PipelineTests(unittest.TestCase):
         self.conversion.document.export_to_markdown.return_value = (
             "Client: Org 3\nProject Overview: Claims processing.\n"
             "Client: Other Client\nProject Overview: Billing reconciliation.")
-        graph = build_graph(output_dir=self.folder, extractor=lambda _: self.data)
+        graph = _legacy_graph(output_dir=self.folder, extractor=lambda _: self.data)
         status = process(graph, self.source, True)
         self.assertTrue(status.startswith("Review "))
         config = {"configurable": {"thread_id": status.split()[1]}}

@@ -23,7 +23,8 @@ from resume_automation.template2.extraction import SourceDocument, recover_liste
 from resume_automation.template2.schema import ProjectBlock
 from resume_automation.template_registry import TEMPLATE_REGISTRY, canonical_id, get_template
 
-from .test_pipeline import payload, router_json
+from .canonical_fixtures import canonical_json, isolate_cache
+from .test_pipeline import payload
 
 SOURCE = (
     b"Test Candidate\nProfessional Summary\nBuilds tools.\nCertifications\nCertificate A\n"
@@ -56,6 +57,7 @@ class Template3Tests(TestCase):
         self.assert_corner_graphics_fit(Document(get_template("template3").master))
 
     def setUp(self):
+        isolate_cache(self)
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -64,7 +66,7 @@ class Template3Tests(TestCase):
                     education=["Bachelor of Science"], achievements=["Received a delivery award."])
         self.data = data
 
-    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_project_list_recovers_missing_or_misspelled_period_in_both_layouts(self, gateway):
         current = self.data["projects"][0]
         self.data["projects"].append(dict(current, project_title="Mobile Platform",
@@ -80,11 +82,11 @@ class Template3Tests(TestCase):
             for value in ("", "Apil 2026 to till date"):
                 with self.subTest(template=template, value=value):
                     current["duration"] = value
-                    gateway.return_value = router_json(self.data)
+                    gateway.return_value = canonical_json(self.data)
                     path, _ = render_document(".txt", source.encode(), self.root, get_template(template))
                     dates = [p.text for p in Document(path).paragraphs if p.text.startswith("Duration:")]
-                    self.assertEqual(dates, ["Duration: Apr 2026 – Present", "Duration: May 2024 – Jun 2024"])
-        self.assertEqual(gateway.call_count, 4)
+                    self.assertEqual(dates, ["Duration: Apr 2026 – Present", "Duration: Jan 2024 – Dec 2024"])
+        gateway.assert_called_once()
 
     def test_project_list_requires_one_assignment_and_one_matching_period(self):
         project = ProjectBlock(**dict(self.data["projects"][0], duration=""))
@@ -105,9 +107,9 @@ class Template3Tests(TestCase):
         self.assertEqual(project.duration, "Apr 2026 to Present")
 
     @patch("resume_automation.template2.preview.optional_preview", return_value=None)
-    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_replacing_master_refreshes_cached_export_without_reextracting(self, gateway, preview):
-        gateway.return_value = router_json(self.data)
+        gateway.return_value = canonical_json(self.data)
         path = self.root / "resume.txt"
         path.write_bytes(SOURCE)
         layout = get_template("template3")
@@ -128,9 +130,9 @@ class Template3Tests(TestCase):
         self.assertEqual(preview.call_count, 2)
 
     @patch("resume_automation.template2.preview.optional_preview", return_value=None)
-    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_same_extraction_and_sections_with_separate_sqlite_checkpoints(self, gateway, preview):
-        gateway.return_value = router_json(self.data)
+        gateway.return_value = canonical_json(self.data)
         path = self.root / "resume.txt"
         path.write_bytes(SOURCE)
         states, bodies = [], []
@@ -145,9 +147,8 @@ class Template3Tests(TestCase):
                 states.append(state)
                 doc = Document(state["output_docx_path"])
                 bodies.append([(p.style.name, p.text) for p in doc.paragraphs])
-        self.assertEqual(gateway.call_count, 2)
+        gateway.assert_called_once()
         self.assertEqual(preview.call_count, 2)
-        self.assertEqual(gateway.call_args_list[0], gateway.call_args_list[1])
         for field in ("extracted_data", "additional_details", "flagged_issues", "coverage_issues"):
             self.assertEqual(states[0][field], states[1][field])
         self.assertNotEqual(states[0]["output_docx_path"], states[1]["output_docx_path"])
@@ -161,11 +162,11 @@ class Template3Tests(TestCase):
             "Project Experience:", "KEY ACHIEVEMENTS", "Education:",
         ])
 
-    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_studio_catalog_queue_and_multipage_delivery(self, gateway):
         duties = [f"Validated account number {i}." for i in range(100)]
         self.data["projects"][0]["responsibilities"] = duties
-        gateway.return_value = router_json(self.data)
+        gateway.return_value = canonical_json(self.data)
         app = create_app(replace(Settings.load(), directory=self.root))
         client = app.test_client()
         session = client.get("/api/session").json

@@ -1,16 +1,21 @@
 """Application-level preparation for the pinned Template 1 renderer."""
 
 import logging
+import re
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from resume_automation_template1.extraction import _read_pdf_text, _repair_pdf_bullet_wraps, repair_titles
-from resume_automation_template1.presentation import DATE_RANGE
+from docx import Document
+from docx.shared import Inches
+
+from resume_automation_template1.extraction import repair_titles
+from resume_automation_template1.presentation import display_duration, project_date_key
 from resume_automation_template1.schema import CoforgeResumeSchema, ProjectBlock
 from resume_automation_template1.studio import conversion as original
 
-from .experience import consolidate_projects, missing_entries, work_heading
+from .experience import consolidate_projects, missing_entries
 from .template1_projects import reconcile_project_list
-from .template1_sources import load_source
 
 _INSTRUCTIONS = (
     "Include every distinct work assignment as a project, including additional, other, earlier, "
@@ -37,31 +42,52 @@ def extract_source(source, extractor=None):
     return resume
 
 
+def render_table(data, template, destination, *, additional_details=()):
+    # Keep ordinary outputs byte-for-byte compatible. Apply the extra hierarchy
+    # and year-only periods only when the fixed master has no equivalent field.
+    numbered = re.compile(r"\d+[.)]\s")
+    if not any((p.duration and not display_duration(p.duration))
+               or any(b.startswith("Sub-project: ") or numbered.match(b) for b in p.responsibilities)
+               for p in data.projects):
+        return original.populate_coforge_document(data, template, destination, additional_details=additional_details)
+
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / destination.name
+        original.populate_coforge_document(data, template, staged, additional_details=additional_details)
+        doc = Document(staged)
+        tables = [t for t in doc.tables if t.cell(0, 0).text.startswith("Name of the Project/Organization:")]
+        projects = sorted(data.projects, key=lambda p: project_date_key(p.duration), reverse=True)
+        for table, project in zip(tables, projects, strict=True):
+            if project.duration and not display_duration(project.duration):
+                table.cell(2, 1).paragraphs[0].add_run(project.duration)
+            nested = False
+            for paragraph in table.cell(4, 1).paragraphs:
+                if paragraph.text.startswith("Sub-project: "):
+                    nested = True
+                    for run in paragraph.runs:
+                        run.bold = True
+                elif numbered.match(paragraph.text):
+                    paragraph._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+                    paragraph.paragraph_format.left_indent = Inches(0.75 if nested else 0.5)
+                elif nested:
+                    paragraph.paragraph_format.left_indent = Inches(0.5)
+        doc.save(staged)
+        staged.replace(destination)
+    return destination
+
+
 def render_document(suffix, content, folder, template):
-    source = load_source(suffix, content)
-    # The pinned PDF reader can fold a new role into the previous responsibility.
-    # Restore those boundaries from native lines without replacing OCR text.
-    if suffix == ".pdf" and not source.warnings and any(
-        line.startswith("•") and "|" in line and DATE_RANGE.search(line) for line in source.text.splitlines()
-    ):
-        lines = _read_pdf_text(content).splitlines()
-        source.text = _repair_pdf_bullet_wraps("\n".join(
-            ("\n" if work_heading(line) or ("|" in line and DATE_RANGE.search(line)) else "") + line
-            for line in lines
-        ))
-    resume = extract_source(source)
-    details = []
-    coverage = original.source_coverage(resume, source, repair=True, additional_details=details)
-    if not any((resume.profile_summary, resume.projects, resume.technical_skills, resume.certifications,
-                resume.education, resume.achievements, details)):
-        raise original.BatchError("Insufficient resume content was recognized. Supply a clearer original.")
-    warnings = original.verify(resume, source, coverage)
-    if not resume.full_name.strip():
-        resume.full_name = "Candidate Profile"
-    document = original.populate_coforge_document(
-        resume, template, folder / original.resume_filename(resume), additional_details=details,
+    from .canonical_render import render_fields
+    from .resume_cache import cached_resume
+
+    resume, issues = cached_resume(suffix, content)
+    data, details = render_fields(resume, table_layout=True)
+    document = render_table(
+        data, template, folder / original.resume_filename(data), additional_details=details,
     )
-    return document, len(warnings)
+    return document, len(issues)
 
 
 def convert(suffix, content, folder, template):

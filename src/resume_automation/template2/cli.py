@@ -16,8 +16,10 @@ from .validation import verify
 _thread_locks = [Lock() for _ in range(64)]
 
 
-def _source_digest(path: Path, template_id=TEMPLATE2_ID) -> str:
-    if template_id == TEMPLATE2_ID:
+def _source_digest(path: Path, template_id=TEMPLATE2_ID, *, canonical=True) -> str:
+    if canonical:
+        digest = sha256(b"canonical-resume-v1\0" + template_id.encode() + b"\0")
+    elif template_id == TEMPLATE2_ID:
         digest = sha256(b"coforge-universal-v9\0")
     else:
         # Domain-separate new layouts from every legacy v7 source digest.
@@ -32,7 +34,7 @@ def process(graph, path, approve_all=False, *, template_id=TEMPLATE2_ID):
     # Regenerate with the current extraction and layout after the format upgrade.
     template_id = canonical_id(template_id)
     get_template(template_id)
-    digest = _source_digest(path, template_id)
+    digest = _source_digest(path, template_id, canonical=graph.name == "canonical_resume")
     with _thread_locks[int(digest[:2], 16) % len(_thread_locks)]:
         return _process_thread(graph, path, approve_all, digest, template_id)
 
@@ -60,6 +62,16 @@ def _process_thread(graph, path, approve_all, digest, template_id):
         else:
             graph.update_state(config, {**updates, "validation_passed": True}, as_node="review")
         snapshot = graph.get_state(config)
+    if snapshot.values.get("canonical_version"):
+        from ..resume_cache import cached_resume
+
+        # A review of another layout can update the shared facts. Refresh the
+        # checkpoint before reusing its document, even when the master is unchanged.
+        latest, issues = cached_resume(path.suffix, path.read_bytes())
+        if latest.model_dump() != snapshot.values["extracted_data"]:
+            graph.update_state(config, {"extracted_data": latest.model_dump(), "flagged_issues": issues,
+                                        "additional_details": latest.additional_info}, as_node="extract")
+            snapshot = graph.get_state(config)
     if snapshot.interrupts:
         result = {"__interrupt__": snapshot.interrupts}
     elif snapshot.next:

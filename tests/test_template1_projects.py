@@ -10,7 +10,8 @@ from resume_automation import template1
 from resume_automation.studio.conversion import render_document
 from resume_automation_template1.extraction import SourceDocument
 
-from .test_pipeline import payload, router_json
+from .canonical_fixtures import canonical_json, isolate_cache
+from .test_pipeline import payload
 
 
 def project(client, title, role, duration, **fields):
@@ -19,6 +20,9 @@ def project(client, title, role, duration, **fields):
 
 
 class TemplateOneProjectTests(TestCase):
+    def setUp(self):
+        isolate_cache(self)
+
     def test_render_uses_list_for_typo_and_keeps_only_detailed_assignment(self):
         source = """Test Candidate
 Projects
@@ -49,8 +53,8 @@ Test Engineer
             with (
                 self.subTest(period=period),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation_template1.extraction.call_coforge_ai_studio",
-                      return_value=router_json(dict(payload(), projects=projects))),
+                patch("resume_automation.canonical.request_json",
+                      return_value=canonical_json(dict(payload(), projects=projects))),
             ):
                 path, _ = render_document(".docx", buf.getvalue(), Path(tmp), template_id="template1")
                 tables = [t for t in Document(path).tables

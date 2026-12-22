@@ -51,8 +51,9 @@ class Gateway(BaseHTTPRequestHandler):
         if not name:
             self.send_error(422)
             return
+        from tests.canonical_fixtures import canonical_json
         content = json.dumps(
-            {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(facts(name))}}]}
+            {"choices": [{"finish_reason": "stop", "message": {"content": canonical_json(facts(name))}}]}
         )
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

@@ -28,9 +28,12 @@ from resume_automation.studio.store import Store
 from resume_automation.studio.uploads import BatchError, Upload, read_upload
 from resume_automation.studio.worker import process_slot, run_once
 
+from .canonical_fixtures import canonical_json, canonical_payload, isolate_cache
+
 
 class BatchTests(unittest.TestCase):
     def setUp(self):
+        isolate_cache(self)
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -246,7 +249,7 @@ class BatchTests(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
             "resume_automation.studio.worker.os.killpg", create=True
         ), patch("resume_automation.studio.conversion.optional_preview", return_value=None), patch(
-            "resume_automation.template2.conversion.extract_source", side_effect=[HTTPError(), extracted]
+            "resume_automation.resume_cache.request_resume", side_effect=[HTTPError(), canonical_payload(extracted)]
         ):
             self.assertTrue(run_once(self.store))
         self.assertEqual(runs, ["1", "2", "3"])
@@ -384,15 +387,14 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([r.overview for r in sections(text) if r.overview],
                          ["First engagement continued here.", "Second engagement."])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.canonical.request_json")
     def test_unassigned_project_passages_survive_studio_publication(self, gateway):
-        import json
 
         from tests.gateway import facts
 
         payload = facts("Taylor Example")
         payload.update(projects=[], technical_skills=[], profile_summary=[])
-        gateway.return_value = json.dumps(payload)
+        gateway.return_value = canonical_json(payload)
         source = b"Taylor Example\nClient: Shared\nProject Overview: First passage.\nClient: Shared\nProject Overview: Second passage."
         path, warnings = render_document(".txt", source, self.root, self.settings.template)
         self.assertGreater(warnings, 0)

@@ -5,9 +5,9 @@ from pathlib import Path
 from resume_automation_template1 import studio as original_studio
 from resume_automation_template1.paths import MASTER_TEMPLATE
 from resume_automation_template1.presentation import resume_filename
-from resume_automation_template1.template_engine import populate_coforge_document
 
 from .layouts import ResumeTemplate, StudioLayout
+from .template1 import render_table
 from .template2.config import LAYOUT as UNIVERSAL_LAYOUT
 from .template3.config import LAYOUT as COFORGE_STATIONERY
 
@@ -19,7 +19,7 @@ TEMPLATE_REGISTRY = {
     DEFAULT_TEMPLATE_ID: ResumeTemplate(
         master=MASTER_TEMPLATE,
         filename=resume_filename,
-        renderer=populate_coforge_document,
+        renderer=render_table,
         studio=StudioLayout(
             "template1",
             "Template 1",

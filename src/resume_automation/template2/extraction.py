@@ -45,7 +45,7 @@ from .gateway import (  # noqa: F401
     configured_llm,
     request_captions,
 )
-from .mapping import EDUCATION, PROJECTS
+from .mapping import EDUCATION, PROJECTS, SKILLS
 from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, ProjectBlock, SkillCategory, split_skills
 from .source import column_cut, page_order, positioned_lines
@@ -181,6 +181,8 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
 
 
 def _pdf_continuation(previous, row, right, section):
+    if section == SKILLS:
+        return None
     if previous is None or previous.size != row.size or not 0 < previous.y - row.y < 1.7 * row.size:
         return None
     indent = row.left - previous.left

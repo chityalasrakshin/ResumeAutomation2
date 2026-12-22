@@ -1,13 +1,18 @@
 """Prepare and publish a resume with the universal Word layout."""
 
-from .extraction import extract_source
+from ..canonical_render import render_fields
+from ..resume_cache import cached_resume
 from .preparation import prepare_resume
 from .sources import load_source
 
 
 def render_document(suffix, content, folder, layout, *, source_only=False):
-    source = load_source(suffix, content, preserve_layout=source_only)
-    resume, additional_details, warnings = prepare_resume(source, None if source_only else extract_source)
+    if source_only:
+        source = load_source(suffix, content, preserve_layout=True)
+        resume, additional_details, warnings = prepare_resume(source, None)
+    else:
+        canonical, warnings = cached_resume(suffix, content)
+        resume, additional_details = render_fields(canonical, table_layout=False)
     document = layout.write(
         resume,
         folder,

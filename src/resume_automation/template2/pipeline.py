@@ -55,7 +55,7 @@ def _review_extracted_fields(state, decision):
     }
 
 
-def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extractor=extract_source, automatic=False):
+def _legacy_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extractor=extract_source, automatic=False):
     template_id = canonical_id(template_id)
     if template_id == DEFAULT_TEMPLATE_ID:
         raise ValueError("Template 1 uses its own pipeline.")
@@ -160,3 +160,9 @@ def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extr
     graph.add_conditional_edges("review", next_after_validation, ["generate", "review"])
     graph.add_edge("generate", END)
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
+
+def build_graph(checkpointer=None, *, output_dir, template_id=TEMPLATE2_ID, extractor=None, automatic=False):
+    from ..pipeline import build_graph as shared_graph
+
+    return shared_graph(checkpointer, output_dir=output_dir, template_id=template_id,
+                        extractor=extractor, automatic=automatic)

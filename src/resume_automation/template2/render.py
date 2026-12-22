@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 from docx import Document
 from docx.oxml.ns import qn
+from docx.shared import Inches
 from docx.text.paragraph import Paragraph
 
 from resume_automation_template1.template_engine import _items
@@ -55,22 +56,39 @@ def project_entries(projects, additional_details):
     entries = bullets("project_1_contribution_1", additional_details)
     number = 0
     for project in sorted(projects, key=lambda p: project_date_key(p.duration), reverse=True):
-        duration = display_duration(project.duration).replace(" - ", " – ")
+        duration = (display_duration(project.duration) or project.duration).replace(" - ", " – ")
         title = project.project_title.strip()
         description = " ".join(project.description.split())
         duties = project_contributions(project)
         if not any((title, project.organization_name, duration, project.role, description, duties)):
             continue
         number += 1
+        if project.show_employer:
+            organization = [("project_1_client", label, value) for label, value in
+                            (("Employer: ", project.employer), ("Client: ", project.client)) if value]
+        else:
+            organization = [("project_1_client", "Client: ", project.organization_name)]
         entries.extend([
             ("project_1_name", f"Project {number}: ", title),
-            ("project_1_client", "Client: ", project.organization_name),
+            *organization,
             ("project_1_duration", "Duration: ", duration),
             ("project_1_role", "Role: ", project.role.strip()),
             ("project_1_description", "Project Description: ", description),
             ("Key Contributions:",),
             *duties,
         ])
+        for child in project.sub_projects:
+            entries.append(("project_1_name", "Sub-project: ", child.title or child.client))
+            for style, label, value in (
+                ("project_1_client", "Client: ", child.client),
+                ("project_1_duration", "Duration: ", child.duration),
+                ("project_1_role", "Role: ", child.role),
+                ("project_1_description", "Project Description: ", child.description),
+            ):
+                if value:
+                    entries.append((style, label, value))
+            for responsibility in child.responsibilities:
+                entries.extend(("project_1_contribution_1", line) for line in responsibility.splitlines())
     return entries
 
 
@@ -117,6 +135,9 @@ def write_document(data, template_path, output_path, *, additional_details=(), p
         node = deepcopy(prototypes[key])
         body.sectPr.addprevious(node)
         paragraph = Paragraph(node, doc)
+        if key == "project_1_contribution_1" and parts and re.match(r"\d+[.)]\s", parts[0]):
+            paragraph._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+            paragraph.paragraph_format.left_indent = Inches(0.5)
         if parts:
             parts = tuple(map(word_text, parts))
             for run, value in zip(paragraph.runs, parts, strict=True):

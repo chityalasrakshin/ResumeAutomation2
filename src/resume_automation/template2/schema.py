@@ -15,6 +15,15 @@ class ContributionGroup(Contract):
     items: list[str]
 
 
+class RenderedSubproject(Contract):
+    title: str
+    client: str
+    role: str
+    duration: str
+    description: str
+    responsibilities: list[str]
+
+
 class ProjectBlock(Contract):
     organization_name: str
     project_title: str
@@ -25,6 +34,8 @@ class ProjectBlock(Contract):
     responsibilities: list[str] = Field(description="Verbatim bullets in source order")
 
     # The Word layout also accepts these fields from source evidence and saved payloads.
+    show_employer: SkipJsonSchema[bool] = False
+    sub_projects: SkipJsonSchema[list[RenderedSubproject]] = Field(default_factory=list)
     client: SkipJsonSchema[str] = ""
     employer: SkipJsonSchema[str] = ""
     location: SkipJsonSchema[str] = ""

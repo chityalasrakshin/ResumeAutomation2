@@ -11,6 +11,7 @@ from resume_automation.studio.conversion import render_document
 from resume_automation.template2 import extraction
 from resume_automation.template2.preparation import prepare_source_only
 
+from .canonical_fixtures import canonical_json, isolate_cache
 from .test_pipeline import payload, router_json
 
 SOURCE = """Test Candidate
@@ -31,6 +32,9 @@ Languages known: English"""
 
 
 class AdditionalExperienceTests(TestCase):
+    def setUp(self):
+        isolate_cache(self)
+
     def test_missing_roles_become_separate_projects_in_all_three_documents(self):
         data = payload()
         data["projects"] = data["projects"][:1]
@@ -38,10 +42,7 @@ class AdditionalExperienceTests(TestCase):
             with (
                 self.subTest(template=template),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation_template1.extraction.call_coforge_ai_studio", return_value=router_json(data)),
-                patch("resume_automation_template1.extraction.request_captions", return_value=[]),
-                patch.object(extraction, "call_coforge_ai_studio", return_value=router_json(data)),
-                patch.object(extraction, "request_captions", return_value=[]),
+                patch("resume_automation.canonical.request_json", return_value=canonical_json(data)),
             ):
                 path, _ = render_document(".txt", SOURCE.encode(), Path(tmp), template_id=template)
                 doc = Document(path)
@@ -51,6 +52,8 @@ class AdditionalExperienceTests(TestCase):
                 else:
                     blocks = []
                     for paragraph in doc.paragraphs:
+                        if blocks and paragraph.style.name == "Coforge Section":
+                            break
                         if paragraph.style.name == "Coforge Project":
                             blocks.append("")
                         if blocks:
@@ -103,14 +106,13 @@ Responsibilities:
         ]
         brief = dict(projects[1], project_title="Migration Jun 2021 –Jan 2022",
                      duration="", role="", responsibilities=[])
-        response = router_json(dict(payload(), projects=[brief, *projects]))
+        response = canonical_json(dict(payload(), projects=[brief, *projects]))
         expected = [p["project_title"] for p in projects] + ["Archive Index"]
         for template in ("template1", "template2", "template3"):
             with (
                 self.subTest(template=template),
                 TemporaryDirectory() as tmp,
-                patch("resume_automation_template1.extraction.call_coforge_ai_studio", return_value=response),
-                patch.object(extraction, "call_coforge_ai_studio", return_value=response),
+                patch("resume_automation.canonical.request_json", return_value=response),
             ):
                 path, _ = render_document(".txt", source.encode(), Path(tmp), template_id=template)
                 doc = Document(path)

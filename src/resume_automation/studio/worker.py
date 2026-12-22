@@ -103,6 +103,10 @@ def process_slot(store, batch, lease, slot, folder):
             message = "The extraction service returned invalid resume fields after a retry. Retry this file."
         elif isinstance(exc, (GatewayOutputError, Template2GatewayOutputError)):
             message = "The extraction service returned an incomplete response. Check the model's output budget and retry."
+        elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code in (401, 403):
+            message = "The extraction gateway denied access. Check the configured API keys."
+        elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
+            message = "The extraction gateway reported a rate or quota limit. Check the provider limits and retry."
         elif isinstance(exc, requests.RequestException):
             message = "The extraction service is unavailable. Try again later."
         else:

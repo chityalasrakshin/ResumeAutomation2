@@ -1,6 +1,7 @@
 """Coforge gateway configuration, request contracts, retries, and caption requests."""
 
 import json
+import logging
 import os
 import time
 from typing import Literal
@@ -112,6 +113,9 @@ class CustomLLM(LLM):
                     raise
                 time.sleep(2**attempt)
                 continue
+            if response.status_code in (401, 403, 429):
+                label = "API_KEY" if active_key is self.api_key else "FALLBACK_API_KEY"
+                logging.getLogger(__name__).warning("Gateway returned HTTP %s for %s", response.status_code, label)
             if response.status_code in (401, 403, 429) and fallback is not None and attempt < 5:
                 active_key, fallback = fallback, None
                 continue

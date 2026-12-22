@@ -55,7 +55,39 @@ def word_table_lines(table):
             yield " | ".join(cells)
 
 
+def list_prefix(paragraph, counts):
+    """Word stores automatic list numbers in numbering.xml, outside paragraph text."""
+    properties = paragraph._p.xpath("./w:pPr/w:numPr")
+    style = paragraph.style
+    while not properties and style is not None:
+        properties = style.element.xpath("./w:pPr/w:numPr")
+        style = style.base_style
+    if not properties:
+        return "- " if paragraph.style.name.startswith("List Bullet") else ""
+    num_id = properties[0].xpath("w:numId/@w:val")
+    if not num_id or num_id[0] == "0":
+        return ""
+    level = next(iter(properties[0].xpath("w:ilvl/@w:val")), "0")
+    numbering = paragraph.part.numbering_part.element
+    numbers = numbering.xpath(f'w:num[@w:numId="{int(num_id[0])}"]')
+    if not numbers:
+        return "- "
+    number = numbers[0]
+    abstract = number.xpath("w:abstractNumId/@w:val")[0]
+    level_path = f'w:abstractNum[@w:abstractNumId="{int(abstract)}"]/w:lvl[@w:ilvl="{int(level)}"]'
+    if numbering.xpath(level_path + "/w:numFmt/@w:val") != ["decimal"]:
+        return "- "
+    start = number.xpath(f'w:lvlOverride[@w:ilvl="{int(level)}"]/w:startOverride/@w:val') or numbering.xpath(level_path + "/w:start/@w:val")
+    identity = (num_id[0], level)
+    counts[identity] = counts.get(identity, int(start[0]) - 1 if start else 0) + 1
+    for deeper in list(counts):
+        if deeper[0] == identity[0] and int(deeper[1]) > int(level):
+            del counts[deeper]
+    return f"{counts[identity]}. "
+
+
 def word_lines(container, *, preserve_layout=False):
+    counts = {}
     section = ""
     for block in container.iter_inner_content():
         if isinstance(block, Paragraph):
@@ -67,8 +99,8 @@ def word_lines(container, *, preserve_layout=False):
                 elif section == SUMMARY or (not section and not isinstance(container, _Cell)):
                     # A Word paragraph is a source boundary. A line break within it is a wrap.
                     yield ""
-            if text and (block._p.xpath("./w:pPr/w:numPr") or block.style.name.startswith("List Bullet")):
-                text = "- " + text
+            if text:
+                text = list_prefix(block, counts) + text
             yield text
         elif isinstance(block, Table):
             if preserve_layout:

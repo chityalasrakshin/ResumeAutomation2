@@ -1,0 +1,256 @@
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from docx import Document
+
+from resume_automation.canonical import Project, Resume, clean_text
+from resume_automation.canonical_validation import verify_resume
+from resume_automation.resume_cache import cached_resume, save_review
+from resume_automation.studio.conversion import render_document
+from resume_automation.template2.sources import load_source
+
+from .canonical_fixtures import isolate_cache
+
+
+def resume(**fields):
+    return Resume(
+        **dict(
+            dict(
+                candidate_name="Taylor Example",
+                summary=[],
+                certifications=[],
+                skills={},
+                achievements=[],
+                education=[],
+                languages=[],
+                projects=[],
+            ),
+            **fields,
+        )
+    )
+
+
+class CanonicalTests(TestCase):
+    def setUp(self):
+        isolate_cache(self)
+
+    def test_clean_headers_and_keep_continuation_boundaries(self):
+        raw = (
+            "Taylor Example | | Page 2 of 3\nOFFICIAL: Sensitive\nTools & Technology\n"
+            "Objective\nDelivery\nKey Projects\n▸ ● Collected  requirements » and\n"
+            "documented skills. .\nEDUCATION, CERTIFICATIONS & PROFESSIONAL DEVELOPMENT\n| |"
+        )
+        text = clean_text(raw)
+        self.assertEqual(
+            text,
+            "[Skills]\nObjective\nDelivery\n[Projects]\n- Collected requirements and "
+            "documented skills.\n[Qualifications]",
+        )
+
+    def test_verify_products_domains_and_aliases(self):
+        raw = (
+            "Taylor Example\nSkills\nTools: SOAP UI, SoapUI, TestRail, Test Rail, HP- ALM, ALM, "
+            "MSVS Load Tester, MSVS Load Test, MS SQL Server, MS SQL Server2005/2008, InSpec\n"
+            "Cloud: AWS\nERP: SAP S/4HANA, AP, AR, Fixed Assets\nTesting: mobile testing, Salesforce\n"
+            "Health Insurance: Claims\nGeneral Insurance: Underwriting\nEducation\nBSc\nWon award."
+        )
+        data = resume(
+            skills={"Cloud": ["AWS (EC2, S3)", "GCP"]},
+            education=["BSc", "BSc."],
+            achievements=["Won award.", "Won award"],
+        )
+        warnings = verify_resume(data, raw)
+        self.assertEqual(data.skills["Cloud"], ["AWS"])
+        self.assertEqual(
+            data.skills["Tools"],
+            ["SOAP UI", "TestRail", "HP- ALM", "MSVS Load Tester", "MS SQL Server", "InSpec"],
+        )
+        self.assertEqual(data.skills["Testing"], ["mobile testing", "Salesforce"])
+        self.assertEqual(data.skills["ERP"], ["SAP S/4HANA", "AP", "AR", "Fixed Assets"])
+        self.assertEqual(data.skills["Health Insurance"], ["Claims"])
+        self.assertEqual(data.skills["General Insurance"], ["Underwriting"])
+        self.assertEqual(data.achievements, ["Won award."])
+        self.assertEqual(data.education, ["BSc"])
+        self.assertTrue(any("GCP" in warning for warning in warnings))
+
+    def test_dates_stay_with_roles_and_descriptions_stay_with_clients(self):
+        source = (
+            "Employer A | QA | Apil 2020 – Jun 2021\nParent duty.\n"
+            "Client: Bupa\nProject: Claims\nProject Description: Claims overview.\n"
+            "Responsibilities:\n- Ran checks.\n1. Collect\n2. Verify\n"
+            "Client: Bank\nProject: Cards\nProject Description: Cards overview.\n"
+            "Employer B | QA | Jul 2021 – Present"
+        )
+        data = resume(
+            projects=[
+                Project(
+                    employer="Employer A",
+                    role="QA",
+                    responsibilities=["Parent duty."],
+                    sub_projects=[
+                        dict(
+                            client="Bupa",
+                            title="Claims",
+                            duration="Jul 2021 – Present",
+                            responsibilities=["Parent duty.", "Ran checks.\n1. Collect\n2. Verify"],
+                        ),
+                        dict(client="Bank", title="Cards", responsibilities=["Parent duty."]),
+                    ],
+                ),
+                Project(employer="Employer B", role="QA"),
+                Project(role="QA"),
+            ]
+        )
+        issues = verify_resume(data, source)
+        self.assertEqual(len(data.projects), 2)
+        parent = data.projects[0]
+        self.assertEqual(parent.duration, "Apr 2020 – Jun 2021")
+        self.assertEqual(parent.responsibilities, ["Parent duty."])
+        self.assertEqual([c.duration for c in parent.sub_projects], ["", ""])
+        self.assertEqual(
+            [c.description for c in parent.sub_projects], ["Claims overview.", "Cards overview."]
+        )
+        self.assertEqual(parent.sub_projects[0].responsibilities, ["Ran checks.\n1. Collect\n2. Verify"])
+        self.assertTrue(issues)
+
+    def test_conflicting_periods_are_flagged(self):
+        source = "Employment Summary\nVML Jun 2022 – Jun 2026\nExperience\nVML Nov 2021 – Till Date"
+        data = resume(projects=[Project(employer="VML", duration="Nov 2021 – Till Date")])
+        self.assertTrue(any("conflicting duration" in issue for issue in verify_resume(data, source)))
+        self.assertEqual(data.projects[0].duration, "")
+
+    def test_concurrent_duplicate_upload_and_three_real_word_layouts(self):
+        doc = Document()
+        for line in (
+            "Taylor Example",
+            "Skills",
+            "Tools: Python",
+            "VML | QA | Jan 2020 – Jun 2021",
+            "Parent duty.",
+            "Client: Bupa",
+            "Project: Claims",
+            "Tested claims.",
+        ):
+            doc.add_paragraph(line)
+        stream = BytesIO()
+        doc.save(stream)
+        content = stream.getvalue()
+        result = resume(
+            projects=[
+                Project(
+                    employer="VML",
+                    role="QA",
+                    responsibilities=["Parent duty."],
+                    sub_projects=[dict(client="Bupa", title="Claims", responsibilities=["Tested claims."])],
+                )
+            ]
+        )
+        with (
+            TemporaryDirectory() as tmp,
+            patch("resume_automation.resume_cache.load_source", wraps=load_source) as parse,
+            patch("resume_automation.resume_cache.request_resume", return_value=result) as extract,
+        ):
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                entries = list(
+                    pool.map(lambda _: cached_resume(".docx", content)[0].model_dump_json(), range(3))
+                )
+            self.assertEqual(len(set(entries)), 1)
+            for template in ("template1", "template2", "template3"):
+                path, _ = render_document(".docx", content, Path(tmp) / template, template_id=template)
+                text = "\n".join(Document(path).element.body.xpath(".//w:t/text()"))
+                for fact in ("Parent duty.", "Tested claims.", "VML", "Bupa"):
+                    self.assertEqual(text.count(fact), 1)
+            parse.assert_called_once()
+            extract.assert_called_once()
+
+    def test_native_word_numbering_preserves_all_six_substeps(self):
+        doc = Document()
+        doc.add_paragraph("Test procedure", style="List Bullet")
+        for n in range(1, 7):
+            doc.add_paragraph(f"Verify case {n}", style="List Number")
+        upload = BytesIO()
+        doc.save(upload)
+        source = load_source(".docx", upload.getvalue(), preserve_layout=True)
+        for n in range(1, 7):
+            self.assertIn(f"{n}. Verify case {n}", source.text)
+
+    def test_omitted_employer_recovered_from_one_dated_role_block(self):
+        text = (
+            "Experience\nQuality Engineer | Planit Testing | Jan 2020 - Dec 2022\n"
+            "- Managed quality.\nClient: Bank One\nProject: Billing\n"
+            "Project Description: Processes payments.\nClient: Bank Two\nProject: Claims\n"
+            "Project Description: Tracks claims."
+        )
+        data = resume(
+            projects=[
+                Project(client="Bank One", title="Billing", role="Quality Engineer"),
+                Project(client="Bank Two", title="Claims", role="Quality Engineer"),
+            ]
+        )
+        verify_resume(data, text)
+        self.assertEqual(len(data.projects), 1)
+        parent = data.projects[0]
+        self.assertEqual(parent.employer, "Planit Testing")
+        self.assertEqual(parent.responsibilities, ["Managed quality."])
+        self.assertEqual([c.client for c in parent.sub_projects], ["Bank One", "Bank Two"])
+        self.assertEqual(
+            [c.description for c in parent.sub_projects], ["Processes payments.", "Tracks claims."]
+        )
+        self.assertFalse(any(c.duration for c in parent.sub_projects))
+
+    def test_recovers_all_five_table_descriptions_under_the_employer(self):
+        doc = Document()
+        doc.add_paragraph("Taylor Example")
+        doc.add_paragraph("Engineer | VML | Jan 2020 - Dec 2022")
+        table = doc.add_table(rows=1, cols=3)
+        for cell, label in zip(table.rows[0].cells, ("Project Description", "Project", "Client")):
+            cell.text = label
+        children = []
+        expected = []
+        for n in range(5):
+            title, client, description = f"Module {n}", f"Client {n}", f"Processes records for region {n}."
+            expected.append(description)
+            for cell, value in zip(table.add_row().cells, (description, title, client)):
+                cell.text = value
+            children.append({"title": title, "client": client})
+        upload = BytesIO()
+        doc.save(upload)
+        with patch(
+            "resume_automation.resume_cache.request_resume",
+            return_value=resume(projects=[Project(role="Engineer", employer="VML", sub_projects=children)]),
+        ):
+            data, _ = cached_resume(".docx", upload.getvalue())
+        self.assertEqual(len(data.projects), 1)
+        self.assertEqual([child.description for child in data.projects[0].sub_projects], expected)
+
+    def test_review_is_shared_and_stale_correction_is_rejected(self):
+        content = b"Taylor Example\nUses Python and SQL."
+        with patch(
+            "resume_automation.resume_cache.request_resume",
+            return_value=resume(skills={"Languages": ["SQL"]}),
+        ) as extract:
+            original, _ = cached_resume(".txt", content)
+            corrected = original.model_copy(update={"skills": {"Languages": ["Python", "SQL"]}})
+            digest = sha256(content).hexdigest()
+            saved, _ = save_review(digest, original.model_dump(), corrected.model_dump())
+            self.assertEqual(cached_resume(".txt", content)[0], saved)
+            self.assertEqual(saved.skills["Languages"], ["Python", "SQL"])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                save_review(digest, original.model_dump(), original.model_dump())
+            extract.assert_called_once()
+
+    def test_failed_extraction_is_retryable(self):
+        content = b"Taylor Example\nSkills\nTools: Python"
+        with patch(
+            "resume_automation.resume_cache.request_resume", side_effect=[ValueError(), resume()]
+        ) as extract:
+            with self.assertRaises(ValueError):
+                cached_resume(".txt", content)
+            for _ in range(2):
+                self.assertEqual(cached_resume(".txt", content)[0].skills, {"Tools": ["Python"]})
+            self.assertEqual(extract.call_count, 2)
