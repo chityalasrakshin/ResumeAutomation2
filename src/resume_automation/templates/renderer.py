@@ -123,6 +123,71 @@ def stationery(doc, resume):
             mark.getparent().remove(mark)
 
 
+def _table_skills(table, skills, numbers):
+    entries = []
+    for category, items in skills.items():
+        items = list(lines(items))
+        if not items:
+            continue
+        if category:
+            entries.append((category, "category"))
+        entries.extend((item, "skill") for item in items)
+    # Use the master's borderless body cells so the list can flow across
+    # pages without introducing visible grid lines between entries.
+    prototype = table.rows[1]._tr
+    table._tbl.remove(prototype)
+    category_rows = []
+    for entry in entries:
+        table._tbl.append(deepcopy(prototype))
+        _fill(_cell(table, -1), [entry], numbers)
+        if entry[1] == "category":
+            category_rows.append(table.rows[-1])
+    bottom = table._tbl.xpath("./w:tblPr/w:tblBorders/w:bottom")
+    cell_bottom = _cell(table, -1)._tc.xpath("./w:tcPr/w:tcBorders/w:bottom")
+    if bottom and cell_bottom:
+        cell_bottom[0].getparent().replace(cell_bottom[0], deepcopy(bottom[0]))
+    return category_rows
+
+
+def _table_project(table, fields, duties, numbers):
+    description, paired, role, responsibilities = [row._tr for row in table.rows[1:]]
+    for row in table.rows[1:]:
+        table._tbl.remove(row._tr)
+
+    values = dict(fields)
+    keep_rows = []
+
+    def add_row(prototype, *texts):
+        table._tbl.append(deepcopy(prototype))
+        for index, value in enumerate(texts):
+            _write(_cell(table, -1, index).paragraphs[0], value)
+        keep_rows.append(table.rows[-1])
+
+    if value := values.get("Project Description"):
+        add_row(description, "Description", value)
+
+    # The project title stays in the caption. Use the second field pair for
+    # the existing organization label when both it and Duration are present.
+    duration = values.get("Duration")
+    companion = next((label for label in ("Client", "Employer") if label in values), None)
+    for label in ("Employer", "Client"):
+        if label in values and not (duration and label == companion):
+            add_row(role, label, values[label])
+    if duration:
+        if companion:
+            add_row(paired, "Duration", duration, companion, values[companion])
+        else:
+            add_row(role, "Duration", duration)
+    if value := values.get("Role"):
+        add_row(role, "Role", value)
+    if duties:
+        table._tbl.append(deepcopy(responsibilities))
+        _write(_cell(table, -1).paragraphs[0], "My Responsibilities")
+        entries = [(duty, "plain" if re.match(r"^\d+[.)]\s", duty) else "bullet") for duty in duties]
+        _fill(_cell(table, -1, 1), entries, numbers)
+    return keep_rows
+
+
 def table_layout(doc, resume):
     profile, section, _, project = doc.tables[:4]
     heading = next(p for p in doc.paragraphs if p.text.strip() == "Project Experience")
@@ -142,57 +207,45 @@ def table_layout(doc, resume):
     _write(_cell(name, 0).paragraphs[0], resume.candidate_name)
     numbers = _bullets(doc)
     keep_rows = []
+    split_rows = set()
     for title, entries in sections(resume):
         if title != "Project Experience":
             table = copy_table(section)
             _write(_cell(table, 0).paragraphs[0], title)
             keep_rows.append(table.rows[0])
+            if title == "Technical Skills":
+                keep_rows.extend(_table_skills(table, resume.skills, numbers))
+                continue
             row = table.rows[1]._tr
             table._tbl.remove(row)
             for index, entry in enumerate(entries):
                 table._tbl.append(deepcopy(row))
-                kind = "category" if title == "Technical Skills" else "bullet"
-                if re.match(r"^\d+[.)]\s", entry):
-                    kind = "plain"
+                kind = "plain" if re.match(r"^\d+[.)]\s", entry) else "bullet"
                 _fill(_cell(table, -1), [(entry, kind)], numbers)
-                if kind == "category":
-                    paragraph = _cell(table, -1).paragraphs[0]
-                    run = paragraph.runs[-1]
-                    category, separator, items = run.text.partition(": ")
-                    run.bold = bool(separator)
-                    if separator:
-                        run.text = category + ":"
-                        value_run = paragraph.add_run(" " + items)
-                        value_run.font.name = run.font.name
-                        value_run.font.size = run.font.size
-                        value_run.bold = False
                 if title == "Certifications" and index < len(entries) - 1:
                     keep_rows.append(table.rows[-1])
             continue
         doc.element.body.sectPr.addprevious(heading._p)
         for label, project_title, fields, duties in entries:
             table = copy_table(project)
-            prototype = table.rows[1]._tr
-            for row in table.rows[1:]:
-                table._tbl.remove(row._tr)
             caption = "Name of the Project/Organization" if project_title and label.startswith("Project ") else label
             _write(_cell(table, 0).paragraphs[0], caption + (": " + project_title if project_title else ""))
-            rows = [("Description" if field == "Project Description" else field, value) for field, value in fields]
-            rows.extend(("My Responsibilities" if i == 0 else "", duty) for i, duty in enumerate(duties))
-            if rows:
-                keep_rows.append(table.rows[0])
-            for field, value in rows:
-                table._tbl.append(deepcopy(prototype))
-                _write(_cell(table, -1).paragraphs[0], field)
-                _write(_cell(table, -1, 1).paragraphs[0], value)
-                if field and field != "My Responsibilities":
-                    keep_rows.append(table.rows[-1])
+            metadata = _table_project(table, fields, duties, numbers)
+            project_rows = [table.rows[0], *metadata]
+            keep_rows.extend(project_rows if duties else project_rows[:-1])
+            if duties:
+                split_rows.add(table.rows[-1]._tr)
     _remove_empty_header_footer_tables(doc)
     _flow_layout(doc, bool(resume.projects))
     heading.paragraph_format.keep_with_next = True
     for table in doc.tables:
         for row in table.rows:
-            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            if row._tr not in split_rows:
+                row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            else:
+                for cell in row.cells:
+                    for p in cell.paragraphs:
+                        p.paragraph_format.keep_together = True
     for row in keep_rows:
         for cell in row.cells:
             for p in cell.paragraphs:

@@ -54,7 +54,8 @@ class CanonicalTests(TestCase):
                 document = Document(get_template(name).write(data, Path(tmp) / name))
                 body = document.element.body
                 text = "\n".join(body.xpath(".//w:t/text()"))
-                for fact in ("SQL, Python", "Senior QA Engineer", "Reviewed releases.",
+                skills = ("SQL", "Python") if name == "template1" else ("SQL, Python",)
+                for fact in (*skills, "Senior QA Engineer", "Reviewed releases.",
                              "Example Ltd", "Example Bank", "Billing", "French", "Available in June",
                              "5 years", "Total Experience", "Additional Information"):
                     self.assertEqual(text.count(fact), 1)
@@ -62,7 +63,15 @@ class CanonicalTests(TestCase):
                     self.assertNotIn(label, text)
                 self.assertNotIn("• -", text)
                 if name == "template1":
-                    self.assertFalse(body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]"))
+                    skills_table = next(t for t in document.tables if t.cell(0, 0).text == "Technical Skills")
+                    category, *items = [row.cells[0].paragraphs[0] for row in skills_table.rows[1:]]
+                    self.assertEqual(category.text, "Languages")
+                    self.assertTrue(category.runs[0].bold)
+                    self.assertTrue(category.paragraph_format.keep_with_next)
+                    self.assertEqual([p.text for p in items], ["SQL", "Python"])
+                    self.assertTrue(all(p._p.xpath("./w:pPr/w:numPr") for p in items))
+                    split_rows = body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]")
+                    self.assertEqual(len(split_rows), 1)
                 else:
                     self.assertFalse(body.xpath(".//w:bookmarkStart | .//w:bookmarkEnd"))
                     header = document.sections[0].first_page_header._element

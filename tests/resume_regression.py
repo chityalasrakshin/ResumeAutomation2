@@ -272,7 +272,8 @@ def expected_units(r, table):
     """Ordered (visible text, keep with next) pairs from the cached data."""
     yield r.candidate_name, False
     projects = sorted(r.projects, key=lambda p: project_date_key(p.duration), reverse=True)
-    skills = [(k + ": " if k else "") + ", ".join(v) for k, v in r.skills.items() if v]
+    skills = ([entry for k, v in r.skills.items() if v for entry in (k, *v) if entry] if table
+              else [(k + ": " if k else "") + ", ".join(v) for k, v in r.skills.items() if v])
     for heading, items in [
         ("Professional Summary", r.summary),
         ("Certifications", r.certifications),
@@ -297,13 +298,22 @@ def expected_units(r, table):
                 if table and not j and e.title:
                     label = "Name of the Project/Organization"
                 yield label + (": " + e.title if e.title else ""), True
-                for field, value in [
+                fields = [
                     ("Employer", getattr(e, "employer", "")),
                     ("Client", e.client),
                     ("Duration", e.duration),
                     ("Role", e.role),
                     ("Description" if table else "Project Description", e.description),
-                ]:
+                ]
+                if table:
+                    employer, client, duration, role, description = fields
+                    if e.duration and e.client:
+                        fields = [description, employer, duration, client, role]
+                    elif e.duration and employer[1]:
+                        fields = [description, duration, employer, role]
+                    else:
+                        fields = [description, employer, client, duration, role]
+                for field, value in fields:
                     if value:
                         yield field + (" " if table else ": ") + value, table and bool(e.responsibilities)
                 if e.responsibilities:
@@ -353,21 +363,20 @@ def audit_pdf(docpath, sheets, r, table):
     if table:
         for t in doc.tables:
             if t.cell(0, 0).text == "Technical Skills":
-                for row in t.rows[1:]:
-                    runs = row.cells[0].paragraphs[0].runs
-                    if (
-                        len(runs) < 2
-                        or not runs[0].bold
-                        or not runs[0].text.endswith(":")
-                        or any(run.bold for run in runs[1:])
-                    ):
-                        failures.append("Incorrect Technical Skills bolding")
+                paragraphs = [row.cells[0].paragraphs[0] for row in t.rows[1:]]
+                expected = [(value, bool(k and i == 0)) for k, v in r.skills.items() if v
+                            for i, value in enumerate((k, *v)) if value]
+                actual = [(p.text, bool(p.runs[0].bold)) for p in paragraphs]
+                if actual != expected:
+                    failures.append("Incorrect Technical Skills grouping or bolding")
             for row in t.rows:
                 cells = list(dict.fromkeys(c._tc for c in row.cells))
                 values = [" ".join(c.xpath(".//w:t/text()")) for c in cells]
                 if len(values) == 2 and values[0] and not values[1].strip():
                     failures.append("Empty row " + values[0])
-                if not any(all(compact(v) in page for v in values) for page in normalized):
+                if row._tr.xpath("./w:trPr/w:cantSplit") and not any(
+                    all(compact(v) in page for v in values) for page in normalized
+                ):
                     failures.append("Row missing from a single page " + " ".join(values)[:90])
     else:
         for i, p in enumerate(doc.paragraphs):

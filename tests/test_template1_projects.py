@@ -36,7 +36,8 @@ Quality Engineer
 Example Systems November 2014 to July 2016
 Claims Portal
 Test Engineer
-- Checked records."""
+- Checked records.
+- Verified fixes."""
         doc = Document()
         for line in source.splitlines():
             doc.add_paragraph(line)
@@ -46,7 +47,8 @@ Test Engineer
             projects = [
                 project("Games Co", "Draw Platform", "Quality Engineer", period),
                 project("Claims Portal", "Insurance Policy Testing", "Test Engineer",
-                        "Nov 2014 - Jul 2016", descriptive_title=True),
+                        "Nov 2014 - Jul 2016", descriptive_title=True,
+                        responsibilities=["Checked records.", "Verified fixes."]),
                 project("Example Systems", "Quality Assurance Services", "Test Engineer",
                         "04/2013 to 07/2016", descriptive_title=True, responsibilities=[]),
             ]
@@ -61,10 +63,23 @@ Test Engineer
                           if t.cell(0, 0).text.startswith("Name of the Project/Organization")]
                 self.assertEqual([t.cell(0, 0).text.rsplit(": ", 1)[-1] for t in tables],
                                  ["Draw Platform", "Claims Portal"])
-                fields = [{r.cells[0].text: r.cells[-1].text for r in t.rows[1:]} for t in tables]
+                fields = []
+                for table in tables:
+                    date_row = table.rows[1]
+                    self.assertEqual(date_row.cells[0].text, "Duration")
+                    self.assertIn(date_row.cells[2].text, ("Employer", "Client"))
+                    project_fields = {}
+                    for row in table.rows[1:]:
+                        cells = [c.text for c in {c._tc: c for c in row.cells}.values()]
+                        project_fields.update(zip(cells[::2], cells[1::2]))
+                    fields.append(project_fields)
                 self.assertEqual([f["Duration"] for f in fields], ["Apr 2026 \u2013 Present", "Nov 2014 \u2013 Jul 2016"])
                 self.assertIn("Example Systems", fields[1].values())
-                self.assertIn("Checked records.", fields[1].values())
+                duties = tables[1].rows[-1]
+                self.assertEqual(duties.cells[0].text, "My Responsibilities")
+                self.assertEqual([p.text for p in duties.cells[1].paragraphs],
+                                 ["Checked records.", "Verified fixes."])
+                self.assertTrue(all(p._p.xpath("./w:pPr/w:numPr") for p in duties.cells[1].paragraphs))
 
     def test_only_unique_period_and_assignment_can_fill_a_gap(self):
         current = project("Org", "Billing", "Engineer", "")
