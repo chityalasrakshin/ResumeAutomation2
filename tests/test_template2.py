@@ -737,7 +737,8 @@ Organisation: Example Bank
             root = Path(tmp)
             document, warnings = render_document(".txt", source.encode(), root, template_id="template2")
             paragraphs = [p.text for p in Document(document).paragraphs]
-            self.assertIn("Migration", paragraphs)
+            self.assertIn("Project 1: Migration", paragraphs)
+            self.assertIn("Duration: Jan 2021 \u2013 Dec 2021", paragraphs)
             self.assertNotIn("Invented achievement.", paragraphs)
             self.assertGreater(warnings, 0)
             path = root / "source.txt"

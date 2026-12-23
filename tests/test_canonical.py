@@ -366,6 +366,121 @@ class CanonicalTests(TestCase):
         self.assertEqual(parent.sub_projects[0].responsibilities, ["Ran checks.\n1. Collect\n2. Verify"])
         self.assertTrue(issues)
 
+    def test_clientless_word_projects_keep_complete_overviews_and_duties(self):
+        doc = Document()
+        doc.add_paragraph("Taylor Example")
+        for title, period in (("Ledger", "MAR22 - Till now"), ("Archive", "Jan 2010 - Apr\n2018")):
+            table = doc.add_table(rows=0, cols=2)
+            for label, value in (
+                ("Name of the Project:", title), ("Project Duration :", period), ("Role", "Developer"),
+                ("Project Overview", f"{title} handles records.\nFunctions listed below:\nSearch and export."),
+                ("My Responsibilities", "Checked records.\nBuilt reports."),
+            ):
+                left, right = table.add_row().cells
+                left.text, right.text = label, value
+        upload = BytesIO()
+        doc.save(upload)
+        source = load_source(".docx", upload.getvalue(), preserve_layout=True)
+        data = resume(projects=[Project(title="Ledger", role="Developer")])
+        issues = verify_resume(data, clean_text(source.text), source.tables)
+        self.assertEqual([p.title for p in data.projects], ["Ledger", "Archive"])
+        self.assertEqual([p.duration for p in data.projects], ["Mar 2022 \u2013 Present", "Jan 2010 \u2013 Apr 2018"])
+        for p in data.projects:
+            self.assertEqual(p.role, "Developer")
+            self.assertEqual(p.description, f"{p.title} handles records. Functions listed below: Search and export.")
+            self.assertEqual(p.responsibilities, ["Checked records.", "Built reports."])
+        self.assertFalse(data.additional_info)
+        self.assertFalse(issues)
+
+    def test_history_and_numbered_projects_with_the_same_client(self):
+        text = (
+            "Taylor Example\nEmployment History\nEngineer | Systems | Jan 2010 - Present\nPROJECTS\n"
+            "Project 1: Ledger\nEmployer: Systems\nClient: NBN\nRole: Engineer\n"
+            "Project Period: MAR22 - Till now\nMy Responsibilities:\n- Checked records.\n"
+            "Project 2: Archive\nEmployer: Systems\nClient: NBN\nRole: Engineer\n"
+            "Dates: Jan 2010 - Apr\n2018\nMy Responsibilities:\n- Checked records."
+        )
+        data = resume(projects=[
+            Project(employer="Systems", client="NBN", title=t, role="Engineer")
+            for t in ("Archive", "Ledger")
+        ])
+        verify_resume(data, text)
+        self.assertEqual([(p.title, p.duration) for p in data.projects], [
+            ("Archive", "Jan 2010 \u2013 Apr 2018"), ("Ledger", "Mar 2022 \u2013 Present"),
+        ])
+        self.assertTrue(all(p.responsibilities == ["Checked records."] for p in data.projects))
+
+    def test_repeated_employer_appointments_are_verified_before_grouping(self):
+        data = resume(projects=[Project(employer="NBN", role="Engineer") for _ in range(2)])
+        verify_resume(data, "Taylor Example\nExperience\nEngineer | NBN | MAR22 - Till now\n"
+                      "Engineer | NBN | Jan 2010 - Apr\n2018")
+        self.assertEqual([p.duration for p in data.projects], ["Mar 2022 \u2013 Present", "Jan 2010 \u2013 Apr 2018"])
+
+    def test_repeated_subproject_duties_belong_to_each_child(self):
+        data = resume(projects=[Project(employer="Systems", role="Engineer", sub_projects=[
+            dict(title=t, responsibilities=["Ran checks."]) for t in ("Loans", "Claims")
+        ])])
+        verify_resume(data, "Taylor Example\nEngineer | Systems | Jan 2021 - Present\n"
+                      "Project: Loans\nResponsibilities:\n- Ran checks.\n"
+                      "Project: Claims\nResponsibilities:\n- Ran checks.")
+        parent, = data.projects
+        self.assertFalse(parent.responsibilities)
+        self.assertEqual([c.responsibilities for c in parent.sub_projects], [["Ran checks."], ["Ran checks."]])
+
+    def test_role_only_and_listed_overview(self):
+        data = resume(projects=[Project(role="Analyst", duration="MAR22 Till now"), Project(title="Atlas")])
+        verify_resume(data, "Taylor Example\nRole: Analyst\nProject Duration: MAR22 Till now\n"
+                      "Name of the Project: Atlas\nRole: Developer\nProject Overview: Modules listed below:\n"
+                      "- Search\n- Export\nMy Responsibilities:\n- Maintained search.")
+        role, project = data.projects
+        self.assertEqual(role.duration, "Mar 2022 \u2013 Present")
+        self.assertEqual(project.role, "Developer")
+        self.assertEqual(project.description, "Modules listed below: Search Export")
+        self.assertEqual(project.responsibilities, ["Maintained search."])
+
+    def test_extracted_location_row_is_not_a_second_employer(self):
+        data = resume(projects=[
+            Project(role="Engineer", employer="Systems", responsibilities=["Built reports."]),
+            Project(role="Melbourne", employer="Australia", responsibilities=["Built reports."]),
+        ])
+        verify_resume(data, "Taylor Example\nExperience\nEngineer | Systems\n"
+                      "Melbourne, Australia | Jan 2020 - Present\n- Built reports.")
+        job, = data.projects
+        self.assertEqual(job.employer, "Systems")
+        self.assertEqual(job.duration, "Jan 2020 \u2013 Present")
+
+    def test_recovered_client_projects_do_not_repeat_overviews_as_duties(self):
+        data = resume()
+        verify_resume(data, "Taylor Example\nProject 1: Core\nClient: Lloyds Banking Group\n"
+                      "Duration: Jan 2018 - Feb 2019\nProject Overview: First system.\n"
+                      "My Responsibilities:\n- Checked totals.\n"
+                      "Project 2: Core Services\nClient: Lloyds Banking Group\n"
+                      "Duration: Feb 2020 - MAR22\nProject Overview: Second system.\n"
+                      "My Responsibilities:\n- Checked totals.")
+        self.assertEqual([p.duration for p in data.projects], ["Jan 2018 \u2013 Feb 2019", "Feb 2020 \u2013 Mar 2022"])
+        self.assertEqual([p.description for p in data.projects], ["First system.", "Second system."])
+        self.assertTrue(all(p.responsibilities == ["Checked totals."] for p in data.projects))
+
+    def test_clientless_project_columns_keep_each_rows_dates_and_overview(self):
+        doc = Document()
+        table = doc.add_table(rows=0, cols=4)
+        for row in (
+            ("Project Overview", "Project", "Duration", "Role"),
+            ("First part.\nSecond part.", "Ledger", "Jan 2020 - Feb 2021", "Analyst"),
+            ("Archive records.", "Archive", "MAR22 - Till now", "Engineer"),
+        ):
+            for cell, value in zip(table.add_row().cells, row):
+                cell.text = value
+        upload = BytesIO()
+        doc.save(upload)
+        source = load_source(".docx", upload.getvalue(), preserve_layout=True)
+        data = resume(candidate_name="")
+        verify_resume(data, clean_text(source.text), source.tables)
+        self.assertEqual([(p.title, p.duration, p.description) for p in data.projects], [
+            ("Ledger", "Jan 2020 \u2013 Feb 2021", "First part. Second part."),
+            ("Archive", "Mar 2022 \u2013 Present", "Archive records."),
+        ])
+
     def test_conflicting_periods_are_flagged(self):
         source = "Employment Summary\nVML Jun 2022 – Jun 2026\nExperience\nVML Nov 2021 – Till Date"
         data = resume(projects=[Project(employer="VML", duration="Nov 2021 – Till Date")])

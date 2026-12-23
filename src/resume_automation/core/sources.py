@@ -24,7 +24,7 @@ from resume_automation.compat.universal.extraction import (
 from resume_automation.compat.universal.mapping import EDUCATION, SUMMARY
 from resume_automation.core.cleaning import decode_text
 from resume_automation.core.errors import BatchError
-from resume_automation.core.evidence.overviews import WORK_ITEMS, word_sections
+from resume_automation.core.evidence.overviews import _OVERVIEW, WORK_ITEMS, word_sections
 from resume_automation.core.evidence.section_evidence import (
     field_pairs,
     include_profile_introduction,
@@ -38,21 +38,55 @@ MAX_PAGES = 60
 MAX_CHARS = 120_000
 
 
+_PROJECT_TITLES = {"project", "project name", "project title", "name of the project"}
+
+
+def _project_column_order(pair):
+    label, _ = pair
+    if label in _PROJECT_TITLES:
+        return 0
+    if re.fullmatch(WORK_ITEMS, label, re.I):
+        return 3
+    return 2 if _OVERVIEW.fullmatch(label) else 1
+
+
+def _word_field(label, value):
+    if re.fullmatch(WORK_ITEMS, label, re.I):
+        yield label + ":"
+        for line in value.splitlines():
+            if line.strip():
+                yield "- " + re.sub(r"^(?:[-*\u2022\u25aa\u25cf]\s+)", "", line.strip())
+    else:
+        yield f"{label} | {' '.join(value.split())}"
+
+
 def word_table_lines(table):
     section = ""
-    for row in table.rows:
+    columns = []
+    for index, row in enumerate(table.rows):
         cells = ["\n".join(word_lines(_Cell(cell, table), preserve_layout=True)).strip() for cell in row._tr.tc_lst]
+        if index == 0:
+            labels = [value.strip(" :").casefold() for value in cells]
+            if _PROJECT_TITLES.intersection(labels) and not field_pairs(cells) and any(
+                re.fullmatch(r"(?:project )?(?:duration|dates?|period|description|overview)", label)
+                for label in labels
+            ):
+                # A row of project headers describes one assignment per subsequent row.
+                columns = labels
+                continue
+        if columns and len(columns) == len(cells):
+            pairs = [(label, value) for label, value in zip(columns, cells) if value]
+            for label, value in sorted(pairs, key=_project_column_order):
+                yield from _word_field(label, value)
+            continue
         if len(cells) == 1:
             section = section_heading(cells[0].split("\n", 1)[0].rstrip(":"))
         label = cells[0].rstrip(" :") if cells else ""
-        if len(cells) == 2 and re.fullmatch(WORK_ITEMS, label, re.I):
-            yield label + ":"
-            for line in cells[1].splitlines():
-                if line.strip():
-                    yield "- " + re.sub(r"^(?:[-*•▪●]\s+)", "", line.strip())
+        if len(cells) == 2 and (_OVERVIEW.fullmatch(label) or re.fullmatch(WORK_ITEMS, label, re.I)):
+            yield from _word_field(label, cells[1])
         elif len(cells) > 2 and (pairs := field_pairs(cells)):
             for label, value in pairs:
-                yield f"{label} | {value}"
+                yield from _word_field(label, value)
         elif section == EDUCATION and len(cells) > 1:
             yield " | ".join(line.strip() for cell in cells for line in cell.splitlines() if line.strip())
         else:

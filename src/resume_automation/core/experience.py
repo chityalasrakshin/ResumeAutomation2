@@ -4,7 +4,13 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from resume_automation.compat.table.presentation import DATE_RANGE, display_duration, project_date_key
+from resume_automation.compat.table.presentation import (
+    CURRENT,
+    DATE_RANGE,
+    display_duration,
+    project_date_key,
+)
+from resume_automation.core.evidence.overviews import _OVERVIEW
 
 _WORK = re.compile(
     r"(?:(?:additional|other|earlier|prior|previous|relevant|past|professional|work|career|"
@@ -22,17 +28,19 @@ _BOUNDARY = re.compile(
 _ROLE = re.compile(
     r"\b(?:support|representative|agent|assistant|intern|trainee|volunteer|associate|officer|"
     r"administrator|engineer|analyst|developer|architect|consultant|specialist|manager|designer|"
-    r"tester|technician|lead|coordinator|executive|advisor|researcher|director|teacher|supervisor|cashier)\b", re.I,
+    r"qa|sdet|tester|technician|lead|coordinator|executive|advisor|researcher|director|teacher|supervisor|cashier)\b", re.I,
 )
 _BULLET = re.compile(r"^(?:[•●▪\uf0b7]\s*|[-*]\s+|\d+[.)]\s+)")
-_YEARS = re.compile(r"\b(?:19|20)\d{2}\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{2}|present)\b", re.I)
+_YEARS = re.compile(rf"\b(?:19|20)\d{{2}}\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{{2}}|{CURRENT})\b", re.I)
 _PROJECT = re.compile(r"^(?:project(?: name| title)?(?:\s*#?\d+)?|name of the project)\s*[:–—|]\s*(.+)", re.I)
 _FIELD = re.compile(
-    r"^(client|employer|company|organi[sz]ation|role|position|designation|duration|period)\s*[:|]\s*(.+)", re.I,
+    r"^(client|employer|company|organi[sz]ation|role|position|designation|"
+    r"(?:project )?(?:duration|period|dates?))\s*[:|]\s*\|?\s*(.+)", re.I,
 )
 _CONTACT = re.compile(r"@|https?://|\b(?:phone|mobile|e-?mail|languages?|linkedin|references?)\s*:", re.I)
 _COLUMN = re.compile(
-    r"project(?: name| title)?|client|company|organi[sz]ation|employer|job title|role|position|"
+    r"name of the project|project(?: name| title| overview| description| duration)?|client|company|"
+    r"organi[sz]ation|employer|job title|role|position|"
     r"designation|duration|period|dates?|location|responsibilities", re.I,
 )
 
@@ -54,12 +62,12 @@ class Experience:
             # A location after a comma is often absent from the extracted employer.
             if _key(self.organization_name.split(",")[0]) != _key(project.organization_name.split(",")[0]):
                 return False
-        if self.project_title:
-            title = _PROJECT.match(project.project_title)
-            return _key(self.project_title) == _key(title[1] if title else project.project_title)
         if (self.duration and project.duration
                 and project_date_key(self.duration) != project_date_key(project.duration)):
             return False
+        if self.project_title:
+            title = _PROJECT.match(project.project_title)
+            return _key(self.project_title) == _key(title[1] if title else project.project_title)
         if project.role and _key(self.role) != _key(project.role):
             return False
         return bool((self.organization_name and project.organization_name) or project.role)
@@ -78,6 +86,20 @@ def employer_line(line):
     return client[1] if client else employer.strip()
 
 
+def join_date_wraps(text):
+    """Join only line breaks within a recognized date range."""
+    return DATE_RANGE.sub(lambda m: " ".join(m[0].split()), text)
+
+
+def location_or_roster(value):
+    # A comma alone is weak evidence for a job. Require a job title in
+    # "Role, Employer" and leave location pairs and client lists intact.
+    if "|" in value:
+        return False
+    parts = re.split(r",\s*", value.strip(" |"))
+    return len(parts) > 1 and (len(parts) > 2 or not any(_ROLE.search(p) for p in parts))
+
+
 def role_header(line, in_work):
     """Accept unfamiliar job titles in work sections and strong dated rows elsewhere."""
     period = DATE_RANGE.search(line) or _YEARS.search(line)
@@ -86,15 +108,21 @@ def role_header(line, in_work):
     value = line[:period.start()] + line[period.end():] if period else line
     value = value.replace("()", "").strip(" |\t,–—-")
     parts = re.split(r"\s*[|\t]+\s*|\s+[-–—@]\s+", value)
+    if len(parts) == 1 and location_or_roster(value):
+        return None
     if len(parts) == 1 and in_work:
         parts = re.split(r",\s+|\s+at\s+" if period else r"\s+at\s+", value, maxsplit=1, flags=re.I)
     if len(parts) > 2 or any(":" in p or len(p.split()) > 12 for p in parts):
+        return None
+    if any(part.count(",") >= 2 for part in parts):
         return None
     if len(parts) == 2 and not _ROLE.search(parts[0]) and _ROLE.search(parts[1]):
         parts.reverse()
     if len(parts) == 2 and _ROLE.search(parts[0]) and ", " in parts[0]:
         # "Role, Employer | Location | Dates" has the employer in the first cell.
         parts = parts[0].split(", ", 1)
+    if len(parts) == 2 and any(_PROJECTS.fullmatch(p) or work_heading(p) for p in parts):
+        return None
     role = parts[0]
     if not role or re.search(r"\b(?:degree|bachelor|master|diploma|certified|certificate|program)\b", role, re.I):
         return None
@@ -108,6 +136,22 @@ def role_header(line, in_work):
 
 
 def work_entries(text):
+    """Prefer detailed entries when a roster repeats the same appointment."""
+    entries = list(_read_entries(join_date_wraps(text)))
+    for index, entry in enumerate(entries):
+        if not entry.project_title and entry.organization_name and any(
+            other.organization_name and entry.matches(other) and (
+                other.project_title
+                or len(other.responsibilities) > len(entry.responsibilities)
+                or (not entry.responsibilities and j < index)
+            )
+            for j, other in enumerate(entries) if j != index
+        ):
+            continue
+        yield entry
+
+
+def _read_entries(text):
     """Keep wrapped duties with the preceding row. Stop at a new section or contact block."""
     current = None
     in_work = excluded = False
@@ -144,8 +188,9 @@ def work_entries(text):
                 yield current
                 current = None
             current = current or Experience()
-            name, _, dates = project[1].partition("|")
+            name, _, dates = project[1].lstrip(" |").partition("|")
             current.project_title = name.strip()
+            _split_heading_period(current)
             if DATE_RANGE.fullmatch(dates.strip()) or _YEARS.fullmatch(dates.strip()):
                 current.duration = dates.strip()
             excluded = False
@@ -158,7 +203,7 @@ def work_entries(text):
         if metadata:
             name, value = metadata[1].lower(), metadata[2]
             if name in ("role", "position", "designation"):
-                if current and current.role and in_work:
+                if current and current.role and in_work and not current.project_title:
                     yield current
                     current = None
                 if not current and in_work:
@@ -166,7 +211,7 @@ def work_entries(text):
                 if current:
                     current.role = value
             elif current:
-                if name in ("duration", "period"):
+                if name.split()[-1] in ("duration", "period", "date", "dates"):
                     current.duration = value
                 elif name == "client" or not current.organization_name:
                     current.organization_name = value
@@ -176,6 +221,11 @@ def work_entries(text):
                 and not bullet and (organization := employer_line(line))):
             current.organization_name = organization
             continue
+        period = DATE_RANGE.search(line) or _YEARS.search(line)
+        if period and location_or_roster((line[:period.start()] + line[period.end():]).strip(" |")):
+            if current and not current.duration and not current.responsibilities and line.count(",") == 1:
+                current.duration = period[0]
+            continue
         if entry := role_header(line, in_work):
             if current:
                 yield current
@@ -183,9 +233,10 @@ def work_entries(text):
             continue
         if not current:
             continue
-        if re.fullmatch(r"(?:key |roles (?:and|&) )?(?:responsibilities|contributions|duties)", label, re.I):
+        if re.fullmatch(r"(?:my |key |roles (?:and|&) )?(?:responsibilities|contributions|duties)", label, re.I):
             continue
-        if raw.lstrip().startswith("#") or line.isupper() or line.endswith(":") or "|" in line:
+        if (raw.lstrip().startswith("#") or line.isupper() or line.endswith(":") or "|" in line
+                or _OVERVIEW.match(line)):
             yield current
             current = None
             continue

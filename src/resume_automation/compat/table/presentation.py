@@ -10,10 +10,13 @@ DAY = r"(?:0?[1-9]|[12]\d|3[01])"
 DAY_WORD = rf"{DAY}(?:st|nd|rd|th)?"
 MONTH_NAME = rf"(?:{MONTH_WORD})\.?"
 WORD_DATE = (rf"(?:{MONTH_NAME}\s+{DAY_WORD},?\s+{YEAR}|(?:{DAY_WORD}[\s./-]+)?"
-             rf"{MONTH_NAME}(?:[\s,’'/-]*{YEAR}|[\s,’'/-]+\d{{2}}))")
+             rf"{MONTH_NAME}(?:[\s,’'/-]*{YEAR}|[\s,’'/-]*\d{{2}}))")
 DATE = rf"(?:(?:{DAY}[/.-])?{MONTH_NUMBER}[/.-]{YEAR}|{YEAR}[-/.]{MONTH_NUMBER}(?:[-/.]{DAY})?|{WORD_DATE})"
-CURRENT = r"(?:present|current|ongoing|now|(?:till|to) date)"
-DATE_RANGE = re.compile(rf"(?<!\w)({DATE})\s*(?:[-–—]|\bto\b|\buntil\b)\s*({DATE}|{CURRENT})(?!\w)", re.I)
+CURRENT = r"(?:present|current|ongoing|now|(?:till|to)\s+(?:date|now))"
+DATE_RANGE = re.compile(
+    rf"(?<!\w)({DATE})\s*(?:[-–—]|\bto\b|\buntil\b|(?=\btill\s+(?:now|date)\b))\s*"
+    rf"({DATE}|{CURRENT})(?!\w)", re.I,
+)
 
 
 def project_date_key(value):

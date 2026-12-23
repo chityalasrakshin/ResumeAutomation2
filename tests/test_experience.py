@@ -7,7 +7,7 @@ from docx import Document
 
 from resume_automation.compat.universal import extraction
 from resume_automation.compat.universal.preparation import prepare_source_only
-from resume_automation.core.experience import missing_entries
+from resume_automation.core.experience import missing_entries, role_header, work_entries
 from resume_automation.studio.conversion import render_document
 from resume_automation.templates.template1 import render as template1
 
@@ -34,6 +34,28 @@ Languages known: English"""
 class AdditionalExperienceTests(TestCase):
     def setUp(self):
         isolate_cache(self)
+
+    def test_location_dates_are_part_of_the_previous_job(self):
+        for location in ("Hyderabad, India", "Melbourne, Australia", "Tallinn, Estonia", "Islamabad, Pakistan"):
+            for line in (f"{location} | Aug 2022 - Present", f"Aug 2022 - Present | {location}"):
+                with self.subTest(line=line):
+                    self.assertIsNone(role_header(line, True))
+                    job, = work_entries(f"Experience\nEngineer | Systems\n{line}\n- Built reports.")
+                    self.assertEqual((job.role, job.organization_name), ("Engineer", "Systems"))
+                    self.assertEqual(job.duration, "Aug 2022 - Present")
+                    self.assertEqual(job.responsibilities, ["Built reports."])
+
+    def test_roster_is_not_an_additional_job(self):
+        source = (
+            "CAREER SUMMARY\nEngineer | Systems | Jan 2020 - Present\n"
+            "Previous Experiences\nEngineer | Systems | Jan 2020 - Present\n"
+            "Associate | Projects | Jan 2020 - Present\n"
+            "Anthem Healthcare, AAA (Guidewire), Example | Jan 2020 - Present\n"
+            "Experience\nEngineer | Systems | Jan 2020 - Present\n- Tested exports."
+        )
+        job, = work_entries(source)
+        self.assertEqual(job.organization_name, "Systems")
+        self.assertEqual(job.responsibilities, ["Tested exports."])
 
     def test_missing_roles_become_separate_projects_in_all_three_documents(self):
         data = payload()

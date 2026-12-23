@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from docx.table import _Cell
 
-from resume_automation.templates.template2.presentation import DATE_RANGE, display_duration
+from resume_automation.compat.table.presentation import DATE_RANGE, display_duration
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
 RESPONSIBILITIES = r"(?:(?:my|key|project|primary|main|core)\s+)?(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities"
@@ -23,7 +23,7 @@ _IDENTITY = re.compile(
     r"project(?: name| title|\s*#?\d+)?)\s*[:|]\s*(.+)", re.I)
 _NEXT_FIELD = re.compile(
     r"^(?:roles?\b|responsibilit|duties\b|achievements?\b|environment\b|technolog|tools\b|"
-    r"duration\b|client\b|project\s*(?:name|title|\d|:)|team size\b|education\b|certification|"
+    r"(?:project )?(?:duration|period|dates?)\b|employer\b|client\b|project\s*(?:name|title|\d|:)|team size\b|education\b|certification|"
     r"technical skills\b|work experience\b|professional experience\b|key skills\b|"
     r"qualifications\b|professional summary\b|employment history\b|references?\b|"
     r"page\s+\d+\s+of\s+\d+|[-*•●▪]\s*|\d+[.)]\s)", re.I)
@@ -79,14 +79,20 @@ def sections(text: str, responsibilities: frozenset[str] = frozenset()) -> list[
             # Table values end at their cell boundary. A standalone label may
             # introduce wrapped prose on the following lines.
             if "|" not in line:
+                listed = value.casefold().endswith("listed below:")
                 for following in lines[i+1:]:
                     if not following:
+                        continue
+                    if listed and re.match(r"^(?:[-*]|\d+[.)])\s+", following):
+                        parts.append(following.removeprefix("- "))
                         continue
                     if (following.casefold() in responsibilities or following.startswith("#")
                             or "|" in following or _NEXT_FIELD.match(following)
                             or re.fullmatch(RESPONSIBILITIES, following.rstrip(" :"), re.I)
-                            or _OVERVIEW.match(following) or re.match(r"^[\w &/-]{1,35}\s*:", following)):
+                            or _OVERVIEW.match(following) or (re.match(r"^[\w &/-]{1,35}\s*:", following)
+                                and not following.casefold().endswith("listed below:"))):
                         break
+                    listed |= following.casefold().endswith("listed below:")
                     parts.append(following)
             if parts:
                 values.append(" ".join(" ".join(parts).split()))
@@ -114,7 +120,7 @@ def word_sections(document) -> tuple[Section, ...]:
             continue
         labels = [cell.rstrip(" :").casefold() for cell in rows[0]]
         if (any(_OVERVIEW.fullmatch(label) for label in labels)
-                and any(label in {"client", "client name", "organization", "project", "project name", "project title"}
+                and any(label in {"client", "client name", "organization", "project", "project name", "project title", "name of the project"}
                         for label in labels)):
             for cells in rows[1:]:
                 if len(cells) == len(labels):
