@@ -78,3 +78,12 @@ def from_extractor(payload):
 class GatewayResume(Resume):
     # Strict structured outputs require closed objects, so transmit the map as rows.
     skills: list[SkillCategory]
+
+
+class RepairEdit(Record):
+    target: str
+    values: list[str]
+
+
+class RepairPatch(Record):
+    edits: list[RepairEdit]

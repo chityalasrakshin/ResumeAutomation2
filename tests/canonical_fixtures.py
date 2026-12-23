@@ -52,6 +52,6 @@ def canonical_json(data):
 def isolate_cache(case):
     folder = TemporaryDirectory()
     case.addCleanup(folder.cleanup)
-    env = patch.dict(os.environ, RESUME_CACHE_DIR=folder.name)
+    env = patch.dict(os.environ, RESUME_CACHE_DIR=folder.name, RESUME_REPAIR_PASS="off")
     env.start()
     case.addCleanup(env.stop)

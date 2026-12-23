@@ -137,7 +137,24 @@ def role_header(line, in_work):
 
 def work_entries(text):
     """Prefer detailed entries when a roster repeats the same appointment."""
-    entries = list(_read_entries(join_date_wraps(text)))
+    text = join_date_wraps(text)
+    # A summary roster can use different titles and dates from the detailed
+    # blocks. Do not turn its rows into additional jobs.
+    lines = text.splitlines()
+    detail = next((i for i, line in enumerate(lines)
+                   if _PROJECTS.fullmatch(line.strip("# *|:")) or _PROJECT.match(line.strip("# *|:"))
+                   or re.fullmatch(r"(?:(?:professional|work) )?experience", line.strip("# *|:"), re.I)), None)
+    if detail is not None:
+        roster = False
+        for i in range(detail):
+            label = lines[i].strip("# *|:")
+            if re.fullmatch(r"(?:career|employment|work) (?:summary|history)", label, re.I):
+                roster = True
+            elif work_heading(label):
+                roster = False
+            if roster:
+                lines[i] = ""
+    entries = list(_read_entries("\n".join(lines)))
     for index, entry in enumerate(entries):
         if not entry.project_title and entry.organization_name and any(
             other.organization_name and entry.matches(other) and (

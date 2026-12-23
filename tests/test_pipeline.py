@@ -512,6 +512,39 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(extract_source(SourceDocument(self.markdown, []))["total_experience"], "")
         self.assertIn("total_experience", gateway.call_args.args[0])
 
+    @patch.dict(os.environ, RESUME_REPAIR_PASS="on", API_KEY="test-key")
+    @patch("resume_automation.core.gateway.requests.post")
+    def test_graph_repair_has_one_http_attempt(self, post):
+        source = self.folder / "repair.txt"
+        source.write_text("Test Candidate\nDeveloper\nAtlas\nChecked records.", encoding="utf8")
+        data = dict(self.data, projects=[dict(self.data["projects"][0], project_title="", role="Developer",
+                    organization_name="", duration="", description="")], profile_summary=[], technical_skills={},
+                    email=None, phone=None, certifications=[])
+
+        def reply(content):
+            response = Mock(status_code=200, is_redirect=False)
+            response.json.return_value = {"choices": [{"message": {"content": content}}]}
+            return response
+
+        patch_json = '{"edits":[{"target":"projects.0.title","values":["Atlas"]}]}'
+        post.side_effect = [reply(canonical_json(data)), reply(patch_json)]
+        graph = build_graph(output_dir=self.folder)
+        config = {"configurable": {"thread_id": "repaired"}}
+        result = graph.invoke({"file_path": str(source)}, config)
+        self.assertEqual(result["extracted_data"]["projects"][0]["title"], "Atlas")
+        self.assertFalse(result["flagged_issues"])
+        self.assertTrue(Path(result["output_docx_path"]).is_file())
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args.kwargs["json"]["response_format"]["json_schema"]["name"], "RepairPatch")
+
+        source.write_text(source.read_text() + "\nMore evidence.")
+        failure = Mock(status_code=429)
+        failure.raise_for_status.side_effect = RuntimeError("rate limited")
+        post.side_effect = [reply(canonical_json(data)), failure]
+        pending = graph.invoke({"file_path": str(source)}, {"configurable": {"thread_id": "failed"}})
+        self.assertTrue(pending["flagged_issues"])
+        self.assertEqual(post.call_count, 4)
+
     def test_automatic_and_repeat(self):
         extractor = Mock(return_value=self.data)
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)

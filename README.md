@@ -71,6 +71,7 @@ On Linux with a finite cgroup v2 memory limit, Studio checks memory while a conv
 | Settings | Purpose |
 | --- | --- |
 | `API_KEY`, `FALLBACK_API_KEY`, `API_URL`, `MODEL_NAME`, `MAX_TOKENS` | Gateway credentials, endpoint, model, and token budget |
+| `RESUME_REPAIR_PASS` | Defaults to `on`. Set to `off` to skip the optional repair request on new extractions. |
 | `TEMPLATE2_API_URL`, `TEMPLATE2_MODEL_NAME`, `TEMPLATE2_MAX_TOKENS`, `TEMPLATE2_SOFFICE_BIN` | Optional overrides shared by Templates 2 and 3 |
 | `RESUME_INPUT_DIR`, `RESUME_OUTPUT_DIR`, `RESUME_TEMPLATE_PATH`, `SOFFICE_BIN` | CLI paths, Template 1 Word master, and Writer executable |
 | `STUDIO_DATA_DIR`, `STUDIO_FILE_MB`, `STUDIO_MAX_BATCHES`, `STUDIO_JOB_SECONDS`, `STUDIO_RETENTION_HOURS` | SQLite/work directory, upload limit, queue capacity, job timeout, and result retention |
@@ -78,6 +79,8 @@ On Linux with a finite cgroup v2 memory limit, Studio checks memory while a conv
 | `STUDIO_HOST`, `STUDIO_PORT`, `STUDIO_SECURE_COOKIE`, `STUDIO_REQUIRE_AUTH`, `STUDIO_ACCESS_USER`, `STUDIO_ACCESS_PASSWORD` | Server address and access settings |
 
 On a cache miss, Studio and the CLI send cleaned resume text to the configured gateway. For PDFs and image uploads, the request also includes JPEG images of nonblank pages among the first 12 pages or frames. These can include photos, signatures and other details absent from the text. Each image is limited to 2,000 pixels on its longest side and 512 KiB. If the gateway returns HTTP 400, 415 or 422, extraction retries with text alone. Verification and cached evidence still use text from the full document. Existing cache entries remain valid.
+
+If verification flags ambiguous dates, missing project details, a missing summary or possible section mix-ups, the worker can make one additional gateway request. It sends the flagged fields, assignment identifiers, a source excerpt and matching page images when available. This request has no retries or fallback key. The worker checks proposed edits against the original text and discards the entire patch if any edit is unsupported. A failed repair leaves the first verified result and its review issues in the cache. Cache hits, custom extractors and manual review corrections skip repair.
 
 On Windows, the default application data directory is `%LOCALAPPDATA%\Coforge\ResumeStudio`. Studio stores uploads and results under `output\studio`, with a default result retention of 24 hours. Share `.env.example` with the source and keep `.env`, local Python environments, and resume data private.
 

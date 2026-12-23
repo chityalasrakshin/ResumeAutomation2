@@ -112,7 +112,8 @@ class CustomLLM(LLM):
         active_key = self.api_key
         fallback = self.fallback_api_key
         format_retries = 0
-        for index in range(7):
+        single_attempt = kwargs.get("single_attempt", False)
+        for index in range(1 if single_attempt else 7):
             # Six normal attempts plus at most one retry without images.
             attempt = index - format_retries
             try:
@@ -124,10 +125,13 @@ class CustomLLM(LLM):
                     allow_redirects=False,
                 )
             except (requests.ConnectionError, requests.Timeout):
-                if attempt >= 2:
+                if single_attempt or attempt >= 2:
                     raise
                 time.sleep(2**attempt)
                 continue
+            if single_attempt:
+                response.raise_for_status()
+                break
             if images and not format_retries and response.status_code in (400, 415, 422):
                 format_retries = 1
                 payload = {**payload, "messages": [payload["messages"][0], {"role": "user", "content": prompt}]}

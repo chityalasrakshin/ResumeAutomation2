@@ -1,6 +1,7 @@
 """Read structured Word content, native PDF text, or locally OCR scanned pages."""
 
 import re
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,9 @@ from PIL import Image, ImageOps
 
 from resume_automation.compat.table.studio.sources import has_large_image
 from resume_automation.compat.universal.extraction import (
-    SourceDocument,
+    SourceDocument as BaseSourceDocument,
+)
+from resume_automation.compat.universal.extraction import (
     _repair_pdf_bullet_wraps,
     join_pdf_pages,
     pdf_page_text,
@@ -36,6 +39,13 @@ from resume_automation.core.office import writer_export
 from resume_automation.core.scan_engine import uniform_image
 from resume_automation.core.settings import TEXT_FORMATS, WRITER_FORMATS
 from resume_automation.core.source import textbox_paragraphs
+
+
+@dataclass
+class SourceDocument(BaseSourceDocument):
+    # Parallel to page_images, including when blank pages were skipped.
+    image_texts: tuple[str, ...] = ()
+
 
 MAX_PAGES = 60
 MAX_CHARS = 120_000
@@ -232,6 +242,7 @@ def read_word(content, capture=None, *, preserve_layout=False):
 
 def read_pdf(content, capture=None, *, preserve_layout=False):
     pages = []
+    image_texts = []
     page_images = []
     scanned = False
     with pdfium.PdfDocument(content) as document:
@@ -271,6 +282,8 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                                  else pdf_page_text(page, len(pages) + 1, text))
                 else:
                     pages.append(text)
+                if len(page_images) > len(image_texts):
+                    image_texts.append(pages[-1])
                 if capture:
                     capture(page, len(pages), text, use_ocr)
             finally:
@@ -281,6 +294,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
         # Preserve role headers that the narrative reader might join to a preceding bullet.
         project_text="" if preserve_layout else "\n\n".join(pages),
         page_images=page_images,
+        image_texts=tuple(image_texts),
     )
 
 
@@ -313,14 +327,16 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserv
                 if frame_count > MAX_PAGES:
                     raise BatchError(f"Images can contain at most {MAX_PAGES} frames.")
                 frames = []
+                image_texts = []
                 page_images = []
                 for index in range(frame_count):
                     image.seek(index)
                     frames.append(ocr(image))
                     if index < MAX_VISION_PAGES and not uniform_image(image):
                         page_images.append(vision_jpeg(image))
+                        image_texts.append(frames[-1])
             source = SourceDocument("\n\n".join(frames), ["Review text recognized from scans."],
-                                    page_images=page_images)
+                                    page_images=page_images, image_texts=tuple(image_texts))
     except BatchError:
         raise
     except Exception as exc:

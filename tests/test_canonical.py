@@ -1,3 +1,5 @@
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
@@ -13,7 +15,7 @@ from PIL import Image
 from resume_automation.core.cache import cached_resume, save_review, transaction
 from resume_automation.core.cleaning import clean_text
 from resume_automation.core.schema import Project, Resume
-from resume_automation.core.sources import MAX_VISION_BYTES, MAX_VISION_EDGE, load_source
+from resume_automation.core.sources import MAX_VISION_BYTES, MAX_VISION_EDGE, SourceDocument, load_source
 from resume_automation.core.validation import verify_resume
 from resume_automation.studio.conversion import render_document
 
@@ -586,7 +588,7 @@ class CanonicalTests(TestCase):
         source = "Employment Summary\nVML Jun 2022 – Jun 2026\nExperience\nVML Nov 2021 – Till Date"
         data = resume(projects=[Project(employer="VML", duration="Nov 2021 – Till Date")])
         self.assertTrue(any("conflicting duration" in issue for issue in verify_resume(data, source)))
-        self.assertEqual(data.projects[0].duration, "")
+        self.assertEqual(data.projects[0].duration, "Nov 2021 \u2013 Present")
 
     def test_concurrent_duplicate_upload_and_three_real_word_layouts(self):
         doc = Document()
@@ -718,3 +720,123 @@ class CanonicalTests(TestCase):
             for _ in range(2):
                 self.assertEqual(cached_resume(".txt", content)[0].skills, {"Tools": ["Python"]})
             self.assertEqual(extract.call_count, 2)
+
+    def test_clientless_and_nested_details_survive_roster_and_location(self):
+        text = (
+            "Taylor Example\nCareer Summary\nAnalyst | Old Company | 2010 - 2012\n"
+            "Experience\nVienna, Austria | 2020 - 2021\nLedger\nEngineer\nBuilt reports.\n"
+            "Loans\nChecked loan requests.\nClaims\nChecked claim requests.\n"
+            "Analyst\nReviewed records."
+        )
+        data = resume(projects=[
+            Project(title="Ledger", role="Engineer", responsibilities=["Built reports."], sub_projects=[
+                dict(title="Loans", responsibilities=["Checked loan requests."]),
+                dict(title="Claims", responsibilities=["Checked claim requests."]),
+            ]),
+            Project(role="Analyst", description="Reviewed records."),
+        ])
+        verify_resume(data, text)
+        ledger, analyst = data.projects
+        self.assertEqual((ledger.title, analyst.description), ("Ledger", "Reviewed records."))
+        self.assertEqual([c.responsibilities for c in ledger.sub_projects],
+                         [["Checked loan requests."], ["Checked claim requests."]])
+
+    def test_grounded_summary_and_description_take_precedence(self):
+        data = resume(summary=["Built services."], projects=[Project(title="Ledger", description="Tracks balances.")])
+        verify_resume(data, "Taylor Example\nSummary\nBuilt services. More information.\n"
+                      "Project: Ledger\nProject Overview: Tracks balances. More details.")
+        self.assertEqual(data.summary, ["Built services."])
+        self.assertEqual(data.projects[0].description, "Tracks balances.")
+
+    @patch("resume_automation.core.extractor.configured_llm")
+    def test_targeted_duration_repair_and_cache(self, gateway):
+        os.environ.pop("RESUME_REPAIR_PASS")
+        data = resume(projects=[Project(client="Shared", title=name) for name in ("Ledger", "Archive")])
+        evidence = ("Ledger\nArchive\nClient: Shared\nDuration: 2020 - 2021\n"
+                    "Client: Shared\nDuration: 2022 - 2023")
+        source = SourceDocument("Taylor Example\ntest@example.org\n" + evidence, ["OCR warning"],
+                                page_images=[b"other", b"dates"], image_texts=("Education", evidence))
+        invoke = gateway.return_value.invoke
+        invoke.side_effect = [
+            json.dumps({**data.model_dump(), "skills": []}),
+            json.dumps({"edits": [
+                {"target": "projects.0.duration", "values": ["2022 - 2023"]},
+                {"target": "projects.1.duration", "values": ["2020 - 2021"]},
+            ]}),
+        ]
+        with patch("resume_automation.core.cache.load_source", return_value=source):
+            result, issues = cached_resume(".pdf", b"shared")
+            self.assertEqual(cached_resume(".pdf", b"shared"), (result, issues))
+        self.assertEqual(issues, ["OCR warning"])
+        self.assertEqual([p.duration for p in result.projects], ["2022 \u2013 2023", "2020 \u2013 2021"])
+        self.assertEqual(invoke.call_count, 2)
+        repair = invoke.call_args
+        self.assertEqual(repair.kwargs["page_images"], [b"dates"])
+        self.assertEqual(repair.kwargs["schema_name"], "RepairPatch")
+        self.assertNotIn("test@example.org", repair.args[0])
+        self.assertEqual(set(json.loads(repair.args[0])["targets"]), {"projects.0.duration", "projects.1.duration"})
+
+    @patch.dict(os.environ, RESUME_REPAIR_PASS="on")
+    @patch("resume_automation.core.extractor.configured_llm")
+    def test_bad_repairs_are_atomic_and_bounded(self, gateway):
+        data = resume(projects=[Project(role="Developer", responsibilities=["Ran checks."], duration="2000 - 2001")])
+        invoke = gateway.return_value.invoke
+        for index, reply in enumerate([
+            RuntimeError("offline"), "invalid",
+            '{"edits":[{"target":"candidate_name","values":["Developer"]}]}',
+            '{"edits":[{"target":"projects.0.title","values":["Atlas"]},'
+            '{"target":"projects.0.duration","values":["2025 - 2026"]}]}',
+            '{"edits":[{"target":"projects.0.title","values":["Invented"]}]}',
+        ]):
+            with self.subTest(reply=reply):
+                content = f"Taylor Example\nDeveloper\nAtlas\nRan checks.\n{index}".encode()
+                invoke.reset_mock()
+                invoke.side_effect = [json.dumps({**data.model_dump(), "skills": []}), reply]
+                result, issues = cached_resume(".txt", content)
+                self.assertTrue(issues)
+                self.assertEqual((result.projects[0].title, result.projects[0].duration), ("", ""))
+                self.assertEqual(cached_resume(".txt", content), (result, issues))
+                self.assertEqual(invoke.call_count, 2)
+
+    @patch("resume_automation.core.cache.request_repair")
+    def test_repair_skipped_for_clean_disabled_and_custom(self, repair):
+        with patch("resume_automation.core.cache.request_resume", return_value=resume(projects=[Project(
+            client="Shared", description="Ran checks.")])):
+            cached_resume(".txt", b"Taylor Example\nShared\nRan checks.")
+        with patch.dict(os.environ, RESUME_REPAIR_PASS="on"):
+            with patch("resume_automation.core.cache.request_resume", return_value=resume(summary=["Ran checks."])):
+                cached_resume(".txt", b"Taylor Example\nRan checks.")
+            cached_resume(".txt", b"Taylor Example\nDeveloper\nRan checks.",
+                          lambda _: resume(projects=[Project(role="Developer", description="Ran checks.")]))
+        repair.assert_not_called()
+
+    @patch.dict(os.environ, RESUME_REPAIR_PASS="on")
+    @patch("resume_automation.core.extractor.configured_llm")
+    def test_repair_attributes_an_overview_without_duplicating_it(self, gateway):
+        data = resume(projects=[Project(title=name, client="Shared") for name in ("Alpha", "Beta")])
+        content = b"Taylor Example\nAlpha\nBeta\nClient: Shared\nProject Overview: Processes orders."
+        gateway.return_value.invoke.side_effect = [
+            json.dumps({**data.model_dump(), "skills": []}),
+            '{"edits":[{"target":"projects.1.description","values":["Processes orders."]}]}',
+        ]
+        result, issues = cached_resume(".txt", content)
+        self.assertFalse(issues)
+        self.assertEqual([p.description for p in result.projects], ["", "Processes orders."])
+        self.assertFalse(result.additional_info)
+
+    @patch.dict(os.environ, RESUME_REPAIR_PASS="on")
+    @patch("resume_automation.core.extractor.configured_llm")
+    def test_repair_missing_summary_and_misclassified_certificate(self, gateway):
+        content = (b"Taylor Example\nSummary\n2020 - 2022 Built APIs.\nSkills\nTools: SQL\n"
+                   b"Certifications\nSQL\nISTQB")
+        data = resume(certifications=["SQL", "ISTQB"])
+        gateway.return_value.invoke.side_effect = [
+            json.dumps({**data.model_dump(), "skills": [{"category": "Tools", "items": ["SQL"]}]}),
+            '{"edits":[{"target":"summary","values":["2020 - 2022 Built APIs."]},'
+            '{"target":"certifications","values":["SQL"]}]}',
+        ]
+        result, issues = cached_resume(".txt", content)
+        self.assertFalse(issues)
+        self.assertEqual(result.summary, ["2020 - 2022 Built APIs."])
+        self.assertEqual(result.skills, {"Tools": ["SQL"]})
+        self.assertEqual(result.certifications, ["ISTQB"])

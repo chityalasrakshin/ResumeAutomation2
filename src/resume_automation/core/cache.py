@@ -1,6 +1,7 @@
 """Persist one verified canonical extraction per file across CLI and Studio processes."""
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -9,10 +10,10 @@ from hashlib import sha256
 from pathlib import Path
 
 from resume_automation.core.cleaning import clean_text
-from resume_automation.core.extractor import request_resume
+from resume_automation.core.extractor import request_repair, request_resume
 from resume_automation.core.schema import Resume, from_extractor
 from resume_automation.core.sources import load_source
-from resume_automation.core.validation import verify_resume
+from resume_automation.core.validation import repair_targets, verify_resume
 from resume_automation.studio.config import Settings
 
 
@@ -40,12 +41,25 @@ def cached_resume(suffix, content, extractor=None):
             return Resume.model_validate_json(row[0]), json.loads(row[1])
         source = load_source(suffix.lower(), content, preserve_layout=True)
         source.text = clean_text(source.text)
-        if extractor:
+        if extractor is not None:
             resume = from_extractor(extractor(source))
         else:
             evidence = (source.text, source.page_images) if source.page_images else source.text
             resume = request_resume(evidence)
-        issues = [*source.warnings, *verify_resume(resume, source.text, source.tables)]
+        issues = verify_resume(resume, source.text, source.tables)
+        enabled = os.getenv("RESUME_REPAIR_PASS", "on").strip().lower() in {"1", "yes", "true", "on"}
+        if extractor is None and enabled and repair_targets(resume, issues):
+            try:
+                patched = request_repair(resume.model_copy(deep=True), issues.copy(), source)
+                remaining = verify_resume(patched, source.text, source.tables, baseline=resume, flags=issues)
+            except Exception as exc:
+                # Never log the response or Pydantic errors containing private evidence.
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                reason = f"HTTP {status}" if status else type(exc).__name__
+                logging.getLogger(__name__).warning("Resume repair skipped (%s)", reason)
+            else:
+                resume, issues = patched, remaining
+        issues = [*source.warnings, *issues]
         db.execute(
             "INSERT INTO extraction VALUES (?, ?, ?)",
             (resume.model_dump_json(), json.dumps(issues), source.text),
