@@ -75,11 +75,34 @@ Test Engineer
                     fields.append(project_fields)
                 self.assertEqual([f["Duration"] for f in fields], ["Apr 2026 \u2013 Present", "Nov 2014 \u2013 Jul 2016"])
                 self.assertIn("Example Systems", fields[1].values())
-                duties = tables[1].rows[-1]
-                self.assertEqual(duties.cells[0].text, "My Responsibilities")
-                self.assertEqual([p.text for p in duties.cells[1].paragraphs],
-                                 ["Checked records.", "Verified fixes."])
-                self.assertTrue(all(p._p.xpath("./w:pPr/w:numPr") for p in duties.cells[1].paragraphs))
+                duties = tables[1].rows[-2:]
+                self.assertEqual([r.cells[0].text for r in duties], ["My Responsibilities", ""])
+                self.assertEqual([r.cells[1].text for r in duties], ["Checked records.", "Verified fixes."])
+                for row, edge in zip(duties, ("bottom", "top")):
+                    self.assertTrue(row._tr.xpath("./w:trPr/w:cantSplit"))
+                    self.assertTrue(row.cells[1]._tc.xpath("./w:p/w:pPr/w:numPr"))
+                    self.assertEqual(row._tr.xpath(f"./w:tc/w:tcPr/w:tcBorders/w:{edge}/@w:val"), ["nil", "nil"])
+
+    def test_preview_copies_only_pdf_and_removes_writer_profile(self):
+        def export(document, folder, *, template2_overrides):
+            self.assertFalse(template2_overrides)
+            (folder / "office").mkdir()
+            pdf = folder / document.with_suffix(".pdf").name
+            pdf.write_bytes(b"preview")
+            return pdf
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            document = folder / "resume.docx"
+            document.touch()
+            with patch.object(template1, "render_document", return_value=(document, 2)), patch.object(
+                template1, "render_preview", side_effect=export
+            ) as render:
+                result = template1.convert(".docx", b"", folder, None)
+            self.assertFalse(render.call_args.args[1].exists())
+            self.assertEqual(set(folder.iterdir()), {document, document.with_suffix(".pdf")})
+            self.assertEqual(result.preview.read_bytes(), b"preview")
+            self.assertEqual(result.warnings, 2)
 
     def test_only_unique_period_and_assignment_can_fill_a_gap(self):
         current = project("Org", "Billing", "Engineer", "")

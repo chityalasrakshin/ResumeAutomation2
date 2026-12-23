@@ -70,8 +70,15 @@ class CanonicalTests(TestCase):
                     self.assertTrue(category.paragraph_format.keep_with_next)
                     self.assertEqual([p.text for p in items], ["SQL", "Python"])
                     self.assertTrue(all(p._p.xpath("./w:pPr/w:numPr") for p in items))
-                    split_rows = body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]")
-                    self.assertEqual(len(split_rows), 1)
+                    self.assertFalse(body.xpath(".//w:tr[not(w:trPr/w:cantSplit)]"))
+                    experience = next(t for t in document.tables if t.cell(0, 0).text == "Total Experience")
+                    self.assertFalse(experience._tbl.xpath(".//w:numPr"))
+                    for table in document.tables:
+                        self.assertFalse(table._tbl.xpath("./w:tblPr/w:tblInd"))
+                        self.assertEqual(table._tbl.xpath("./w:tblPr/w:tblW[@w:type='dxa']/@w:w"), ["9344"])
+                        self.assertEqual(sum(c.width.twips for c in table.columns), 9344)
+                        for row in table.rows:
+                            self.assertEqual(sum(c.width.twips for c in row._tr.tc_lst), 9344)
                 else:
                     self.assertFalse(body.xpath(".//w:bookmarkStart | .//w:bookmarkEnd"))
                     header = document.sections[0].first_page_header._element
@@ -82,6 +89,27 @@ class CanonicalTests(TestCase):
                     labels = [p for p in document.paragraphs if p.text in ("Project 1", "Key Contributions:")]
                     self.assertEqual(len(labels), 2)
                     self.assertTrue(all(p.paragraph_format.keep_with_next for p in labels))
+
+    def test_template1_can_break_between_skills_and_between_long_duties(self):
+        from resume_automation.templates.registry import get_template
+
+        duties = ["Reviewed release reports. " * 10, "1. Checked totals.", "Published results."]
+        data = resume(skills={"Languages": ["Python"], "Databases": ["PostgreSQL", "SQLite"]},
+                      projects=[Project(title="Billing", responsibilities=duties)])
+        with TemporaryDirectory() as tmp:
+            doc = Document(get_template("template1").write(data, Path(tmp)))
+        _, skills, project = doc.tables
+        for row in skills.rows[1:]:
+            p = row.cells[0].paragraphs[0]
+            self.assertEqual(bool(p.paragraph_format.keep_with_next), p.text in data.skills)
+        self.assertFalse(project._tbl.xpath("./w:tr[1]/w:tc/w:tcPr/w:tcBorders/"
+                                           "*[self::w:left or self::w:right][@w:val='nil']"))
+        rows = project.rows[1:]
+        self.assertEqual([row.cells[1].text for row in rows], [d.strip() for d in duties])
+        self.assertEqual([bool(row.cells[1]._tc.xpath(".//w:numPr")) for row in rows], [True, False, True])
+        for row in rows:
+            self.assertTrue(row._tr.xpath("./w:trPr/w:cantSplit"))
+            self.assertFalse(row._tr.xpath(".//w:keepNext"))
 
     def test_clean_headers_and_keep_continuation_boundaries(self):
         raw = (

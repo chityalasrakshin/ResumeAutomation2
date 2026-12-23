@@ -9,7 +9,8 @@ from zipfile import ZipFile
 
 from docx import Document
 from docx.oxml import OxmlElement
-from docx.shared import Pt
+from docx.oxml.ns import qn
+from docx.shared import Pt, Twips
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
@@ -123,6 +124,26 @@ def stationery(doc, resume):
             mark.getparent().remove(mark)
 
 
+def _align_table(table, width):
+    # Writer and Word can prefer different width hints. Keep the fixed grid,
+    # spanning cells and preferred table width in agreement.
+    props = table._tbl.tblPr
+    for indent in props.xpath("./w:tblInd"):
+        props.remove(indent)
+    preferred = props.xpath("./w:tblW")[0]
+    preferred.set(qn("w:type"), "dxa")
+    preferred.set(qn("w:w"), str(width))
+    widths = [col.width.twips for col in table.columns]
+    widths[-1] += width - sum(widths)
+    table.columns[-1].width = Twips(widths[-1])
+    for row in table.rows:
+        start = 0
+        for cell in row._tr.tc_lst:
+            end = start + cell.grid_span
+            cell.width = Twips(sum(widths[start:end]))
+            start = end
+
+
 def _table_skills(table, skills, numbers):
     entries = []
     for category, items in skills.items():
@@ -180,16 +201,29 @@ def _table_project(table, fields, duties, numbers):
             add_row(role, "Duration", duration)
     if value := values.get("Role"):
         add_row(role, "Role", value)
-    if duties:
+    # Separate rows let Writer break between duties. Hide the seams on both
+    # sides and leave continuation labels blank, even across a page break.
+    for index, duty in enumerate(duties):
         table._tbl.append(deepcopy(responsibilities))
-        _write(_cell(table, -1).paragraphs[0], "My Responsibilities")
-        entries = [(duty, "plain" if re.match(r"^\d+[.)]\s", duty) else "bullet") for duty in duties]
-        _fill(_cell(table, -1, 1), entries, numbers)
+        _write(_cell(table, -1).paragraphs[0], "My Responsibilities" if index == 0 else "")
+        kind = "plain" if re.match(r"^\d+[.)]\s", duty) else "bullet"
+        _fill(_cell(table, -1, 1), [(duty, kind)], numbers)
+        for edge, internal in (("top", index > 0), ("bottom", index < len(duties) - 1)):
+            if internal:
+                for border in table.rows[-1]._tr.xpath(f"./w:tc/w:tcPr/w:tcBorders/w:{edge}"):
+                    border.set(qn("w:val"), "nil")
     return keep_rows
 
 
 def table_layout(doc, resume):
     profile, section, _, project = doc.tables[:4]
+    width = section.columns[0].width.twips
+    for prototype in (profile, section, project):
+        _align_table(prototype, width)
+    # Writer offsets the entire grid by half the first cell's side border.
+    # Let the project caption inherit the same outer borders as the other bars.
+    for border in _cell(project, 0)._tc.xpath("./w:tcPr/w:tcBorders/*[self::w:left or self::w:right]"):
+        border.getparent().remove(border)
     heading = next(p for p in doc.paragraphs if p.text.strip() == "Project Experience")
     for p in doc.paragraphs:
         if p.text.strip():
@@ -207,7 +241,6 @@ def table_layout(doc, resume):
     _write(_cell(name, 0).paragraphs[0], resume.candidate_name)
     numbers = _bullets(doc)
     keep_rows = []
-    split_rows = set()
     for title, entries in sections(resume):
         if title != "Project Experience":
             table = copy_table(section)
@@ -220,7 +253,7 @@ def table_layout(doc, resume):
             table._tbl.remove(row)
             for index, entry in enumerate(entries):
                 table._tbl.append(deepcopy(row))
-                kind = "plain" if re.match(r"^\d+[.)]\s", entry) else "bullet"
+                kind = "plain" if title == "Total Experience" or re.match(r"^\d+[.)]\s", entry) else "bullet"
                 _fill(_cell(table, -1), [(entry, kind)], numbers)
                 if title == "Certifications" and index < len(entries) - 1:
                     keep_rows.append(table.rows[-1])
@@ -233,19 +266,12 @@ def table_layout(doc, resume):
             metadata = _table_project(table, fields, duties, numbers)
             project_rows = [table.rows[0], *metadata]
             keep_rows.extend(project_rows if duties else project_rows[:-1])
-            if duties:
-                split_rows.add(table.rows[-1]._tr)
     _remove_empty_header_footer_tables(doc)
     _flow_layout(doc, bool(resume.projects))
     heading.paragraph_format.keep_with_next = True
     for table in doc.tables:
         for row in table.rows:
-            if row._tr not in split_rows:
-                row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-            else:
-                for cell in row.cells:
-                    for p in cell.paragraphs:
-                        p.paragraph_format.keep_together = True
+            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
     for row in keep_rows:
         for cell in row.cells:
             for p in cell.paragraphs:

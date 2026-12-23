@@ -4,6 +4,7 @@ import logging
 import re
 from dataclasses import replace
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from docx import Document
@@ -94,7 +95,10 @@ def render_document(suffix, content, folder, template):
 def convert(suffix, content, folder, template):
     document, warnings = render_document(suffix, content, folder, template)
     try:
-        preview = render_preview(document, folder, template2_overrides=False)
+        with TemporaryDirectory() as tmp:
+            rendered = render_preview(document, Path(tmp), template2_overrides=False)
+            preview = Path(folder) / rendered.name
+            copyfile(rendered, preview)
     except Exception as exc:
         logging.getLogger(__name__).warning("Preview unavailable error_type=%s", type(exc).__name__)
         preview = None
