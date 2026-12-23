@@ -41,7 +41,7 @@ ROLE_WORDS = re.compile(
 def lines(items):
     for item in items:
         for line in item.splitlines():
-            clean = re.sub(r"^(?:(?:[•●▪➢*]|-(?=\s))\s*)+", "", line.strip()).strip()
+            clean = re.sub(r"^(?:(?:[•●▪➢☐☑✓✔*]|-(?=\s))\s*)+", "", line.strip()).strip()
             if clean:
                 yield clean
 

@@ -1,4 +1,4 @@
-"""Run with python -m tests.resume_regression PATH_TO_PROJECTS [--run DIRECTORY]."""
+"""Run with python -m tests.resume_regression (PATH_TO_PROJECTS | --folder DIR) [--run DIRECTORY]."""
 
 import argparse
 import json
@@ -13,16 +13,25 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
-import pypdfium2 as pdfium
-from docx import Document
 from dotenv import load_dotenv
 
-from resume_automation.compat.table.presentation import project_date_key
+from resume_automation.core import cache
 from resume_automation.core.cache import cached_resume
 from resume_automation.core.extractor import request_json
-from resume_automation.core.sources import load_source
+from resume_automation.core.schema import Resume
 from resume_automation.core.validation import dates, skill_key, supported
+from resume_automation.studio.config import FORMATS
 from resume_automation.studio.conversion import convert
+from resume_automation.templates.audit import (
+    LEAK,
+    audit_docx,
+    audit_pages,
+    compact,
+    contact_leak,
+    pages,
+    visual_audit,
+)
+from resume_automation.templates.preview import batch_previews
 from resume_automation.templates.renderer import write_canonical
 
 EMPLOYERS = (
@@ -35,27 +44,6 @@ EMPLOYERS = (
     "Planit Testing",
     "Cognizant",
 )
-LEAK = re.compile(
-    r"page\s+\d+\s+of\s+\d+|\|\s*\||official:\s*sensitive|key projects|"
-    r"tools & technolog(?:y|ies)(?!\s*:)|▸|\.\s+\.",
-    re.I,
-)
-HEADER = re.compile(
-    r"(?:professional summary|certifications|technical skills|total experience|"
-    r"project experience|key achievements|education|languages|additional information|"
-    r"key contributions|my responsibilities|project description|description|"
-    r"(?:sub-project|project \d+|name of the project/organization)(?::.*)?)\s*:?$",
-    re.I,
-)
-
-
-def compact(s):
-    return re.sub(r"[\s\uf0b7»•]+", "", s.casefold()).replace("\x02", "-").replace("–", "-").replace("—", "-")
-
-
-def pages(path):
-    with pdfium.PdfDocument(path) as pdf:
-        return [page.get_textpage().get_text_bounded() for page in pdf]
 
 
 def duplicates(values):
@@ -150,7 +138,7 @@ def source_inventory(path, source, resume):
                 errors.append("Incomplete description for " + identity)
     if candidate == "suja":
         for n in [*range(63, 69), *range(89, 95)]:
-            engagements = re.split(r"(?<=\.)\s+(?=[\w.& -]+ \([^()\d]+\):)", lines[n - 1].lstrip("? •"))
+            engagements = re.split(r"(?<=\.)\s+(?=[\w.& -]+ \([^()\d]+\):)", lines[n - 1].lstrip("? â€¢"))
             if n == 93 and len(engagements) != 3:
                 errors.append("Expected three client engagements on line 93")
             for engagement in engagements:
@@ -182,7 +170,7 @@ def source_inventory(path, source, resume):
     return errors
 
 
-def audit_source(r, source):
+def audit_source(r, source, *, legacy=True):
     failures = []
     skills = [s for values in r.skills.values() for s in values]
     flat = " ".join(source.split())
@@ -249,7 +237,7 @@ def audit_source(r, source):
     ):
         failures.append("Duplicate project block")
     orgs = " ".join(p.employer + " " + p.client for p in r.projects)
-    for org in EMPLOYERS:
+    for org in EMPLOYERS if legacy else ():
         if org.casefold() in flat.casefold() and org.casefold() not in orgs.casefold():
             failures.append("Dropped organization " + org)
     periods = set(dates(re.sub(r"(?<=[a-z])(?=Feb 2020)", " ", flat)))
@@ -259,6 +247,8 @@ def audit_source(r, source):
     for duty, count in Counter(compact(b) for e in entries for b in e.responsibilities).items():
         if count > 1 and count > compact(source).count(duty):
             failures.append("Repeated duty " + duty[:100])
+    if not legacy:
+        return failures
     if "pavani" in r.candidate_name.lower() and sum(bool(e.description) for e in entries) != 5:
         failures.append("Expected five project descriptions")
     if "heena" in r.candidate_name.lower() and len(r.projects) != 4:
@@ -268,231 +258,244 @@ def audit_source(r, source):
     return failures
 
 
-def expected_units(r, table):
-    """Ordered (visible text, keep with next) pairs from the cached data."""
-    yield r.candidate_name, False
-    projects = sorted(r.projects, key=lambda p: project_date_key(p.duration), reverse=True)
-    skills = ([entry for k, v in r.skills.items() if v for entry in (k, *v) if entry] if table
-              else [(k + ": " if k else "") + ", ".join(v) for k, v in r.skills.items() if v])
-    for heading, items in [
-        ("Professional Summary", r.summary),
-        ("Certifications", r.certifications),
-        ("Technical Skills", skills),
-        ("Total Experience", [r.total_experience] if r.total_experience else []),
-        ("Project Experience", projects),
-        ("Key Achievements", r.achievements),
-        ("Education", r.education),
-        ("Languages", [", ".join(r.languages)] if r.languages else []),
-        ("Additional Information", r.additional_info),
-    ]:
-        if not items:
-            continue
-        yield heading + ("" if table else ":"), True
-        if heading != "Project Experience":
-            for value in items:
-                yield value, False
-            continue
-        for index, parent in enumerate(projects, 1):
-            for j, e in enumerate((parent, *parent.sub_projects)):
-                label = "Sub-project" if j else f"Project {index}"
-                if table and not j and e.title:
-                    label = "Name of the Project/Organization"
-                yield label + (": " + e.title if e.title else ""), True
-                fields = [
-                    ("Employer", getattr(e, "employer", "")),
-                    ("Client", e.client),
-                    ("Duration", e.duration),
-                    ("Role", e.role),
-                    ("Description" if table else "Project Description", e.description),
-                ]
-                if table:
-                    employer, client, duration, role, description = fields
-                    if e.duration and e.client:
-                        fields = [description, employer, duration, client, role]
-                    elif e.duration and employer[1]:
-                        fields = [description, duration, employer, role]
-                    else:
-                        fields = [description, employer, client, duration, role]
-                for field, value in fields:
-                    if value:
-                        yield field + (" " if table else ": ") + value, table and bool(e.responsibilities)
-                if e.responsibilities:
-                    if not table:
-                        yield "Key Contributions:", True
-                    for n, duty in enumerate(e.responsibilities):
-                        for m, line in enumerate(duty.splitlines()):
-                            yield ("My Responsibilities " if table and not n and not m else "") + line, False
+TEMPLATES = {"T1": "template1", "T2": "template2", "T3": "template3"}
 
 
-def audit_pdf(docpath, sheets, r, table):
-    failures = []
-    doc = Document(docpath)
-    footer = r"(?m)^(?:www\.coforge\.com\s*\d+|\u00a9 2024 Coforge\. All rights reserved\. \d+ \| Page)\s*$"
-    bodies = [re.sub(footer, "", s, flags=re.I) for s in sheets]
-    normalized = [compact(s) for s in bodies]
-    all_text = "".join(normalized)
-    xml_text = compact("".join(doc.element.body.xpath(".//w:t/text()")))
-    if not table:
-        xml_text = compact(r.candidate_name) + xml_text
-    if all_text != xml_text:
-        failures.append("PDF differs from the complete ordered Word text")
-    facts = [
-        r.candidate_name,
-        *r.summary,
-        r.total_experience,
-        *r.languages,
-        *r.additional_info,
-        *r.education,
-        *r.certifications,
-        *r.achievements,
-        *(s for items in r.skills.values() for s in items),
-    ]
-    for p in r.projects:
-        facts.append(p.employer)
-        for e in (p, *p.sub_projects):
-            facts.extend([e.title, e.role, e.client, e.description, e.duration, *e.responsibilities])
-    for fact in filter(None, facts):
-        if compact(fact) not in all_text:
-            failures.append("Missing PDF fact " + fact[:100])
-    for i, body in enumerate(bodies, 1):
-        if match := LEAK.search(body):
-            failures.append(f"Leaked text on page {i}: {match[0]}")
-        lines = [line.strip() for line in body.splitlines() if line.strip()]
-        if lines and HEADER.fullmatch(lines[-1]):
-            failures.append(f"Orphan on page {i}: {lines[-1]}")
-    if table:
-        for t in doc.tables:
-            if t.cell(0, 0).text == "Technical Skills":
-                paragraphs = [row.cells[0].paragraphs[0] for row in t.rows[1:]]
-                expected = [(value, bool(k and i == 0)) for k, v in r.skills.items() if v
-                            for i, value in enumerate((k, *v)) if value]
-                actual = [(p.text, bool(p.runs[0].bold)) for p in paragraphs]
-                if actual != expected:
-                    failures.append("Incorrect Technical Skills grouping or bolding")
-            for row in t.rows:
-                cells = list(dict.fromkeys(c._tc for c in row.cells))
-                values = [" ".join(c.xpath(".//w:t/text()")) for c in cells]
-                if len(values) == 2 and values[0] and not values[1].strip():
-                    failures.append("Empty row " + values[0])
-                if row._tr.xpath("./w:trPr/w:cantSplit") and not any(
-                    all(compact(v) in page for v in values) for page in normalized
-                ):
-                    failures.append("Row missing from a single page " + " ".join(values)[:90])
-    else:
-        for i, p in enumerate(doc.paragraphs):
-            if re.fullmatch(
-                r"(?:Project Description|Description|My Responsibilities):?", p.text.strip(), re.I
-            ):
-                failures.append("Empty " + p.text)
-            if p.text == "Key Contributions:" and (
-                i + 1 == len(doc.paragraphs)
-                or not doc.paragraphs[i + 1].text.strip()
-                or HEADER.fullmatch(doc.paragraphs[i + 1].text)
-            ):
-                failures.append("Empty Key Contributions")
-    units = [(compact(v), keep) for v, keep in expected_units(r, table)]
-    expected = "".join(v for v, _ in units)
-    if expected != all_text:
-        failures.append("PDF content differs from the complete ordered canonical facts and labels")
-    else:
-        boundaries = set()
-        offset = 0
-        for page in normalized[:-1]:
-            offset += len(page)
-            boundaries.add(offset)
-        offset = 0
-        for value, keep in units:
-            end = offset + len(value)
-            if keep and end in boundaries:
-                failures.append("Orphan header " + value[:80])
-            if table and any(offset < pos < end for pos in boundaries):
-                failures.append("Split table row " + value[:80])
-            offset = end
-    return failures
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument(
-        "--run", type=Path, default=Path("artifacts") / datetime.now().strftime("regression-%Y%m%d-%H%M%S")
-    )
-    parser.add_argument(
-        "--responses", type=Path, help="Replay recorded raw gateway replies keyed by cleaned source SHA-256"
-    )
-    args = parser.parse_args()
-    args.run.mkdir(parents=True, exist_ok=False)
-    os.environ["RESUME_CACHE_DIR"] = str(args.run / "cache")
-    load_dotenv()
-
-    def gateway(source):
-        if args.responses:
-            text = source[0] if isinstance(source, tuple) else source
-            return (args.responses / (sha256(text.encode()).hexdigest() + ".response")).read_text(
-                encoding="utf8"
-            )
-        return request_json(source)
-
-    report = []
+def inputs(args, parser):
+    if args.folder:
+        if not args.folder.is_dir():
+            parser.error("--folder must be a directory")
+        files = sorted(
+            p
+            for p in args.folder.iterdir()
+            if p.is_file() and p.suffix.lower() in FORMATS and not p.name.startswith(("~$", ".~lock."))
+        )
+        if not files:
+            parser.error("No supported resumes found")
+        return [("folder", p) for p in files]
+    originals = []
     for day, count in [("1512", 5), ("1612", 3)]:
         files = sorted((args.root / "Inputs" / day).glob("*.pdf"))
         if len(files) != count:
             parser.error(f"{day} requires {count} originals, found {len(files)}")
-        for path in files:
-            row = dict(batch=day, resume=path.stem, before={}, after={}, failures=[])
+        originals.extend((day, p) for p in files)
+    return originals
+
+
+def coverage_gaps(source, resume):
+    """Heuristic review list, not a failure. Ignore contacts and short headings."""
+
+    def tokens(text):
+        return set(re.findall(r"[\w+#]+", text.casefold()))
+
+    known = tokens(resume.model_dump_json(exclude={"email", "phone"}))
+    gaps = []
+    for number, line in enumerate(source.splitlines(), 1):
+        words = tokens(line)
+        missing = words - known
+        if len(words) >= 4 and len(missing) >= len(words) / 2 and not contact_leak(line, resume):
+            gaps.append(dict(line=number, text=line.strip(), missing=sorted(missing)))
+    return gaps
+
+
+def extract_record(args, suffix, content, row):
+    def gateway(source):
+        if args.responses:
+            text = source[0] if isinstance(source, tuple) else source
+            raw = (args.responses / (sha256(text.encode()).hexdigest() + ".response")).read_text("utf8")
+        else:
+            raw = request_json(source)
+        row["raw"] = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.I))
+        return raw
+
+    def verify(resume, *values, **kwargs):
+        stage = "repaired" if kwargs.get("baseline") is not None else "initial"
+        row[stage] = resume.model_dump()
+        issues = verify_resume(resume, *values, **kwargs)
+        row[stage + "_issues"] = issues.copy()
+        if stage == "repaired":
+            row["repair_status"] = "verified"
+        return issues
+
+    def repair(*values, **kwargs):
+        row["repair_status"] = "failed"
+        return request_repair(*values, **kwargs)
+
+    def read(*values, **kwargs):
+        nonlocal source_text
+        source = load_source(*values, **kwargs)
+        source_text = source.text
+        return source
+
+    source_text = ""
+    row.update(repaired=None, repair_status="skipped", gateway="recorded" if args.responses else "live")
+    verify_resume, load_source, request_repair = cache.verify_resume, cache.load_source, cache.request_repair
+    with (
+        patch("resume_automation.core.extractor.request_json", side_effect=gateway) as extract,
+        patch.object(cache, "verify_resume", side_effect=verify),
+        patch.object(cache, "load_source", side_effect=read),
+        patch.object(cache, "request_repair", side_effect=repair),
+    ):
+        r, issues = cached_resume(suffix, content)
+    extract.assert_called_once()
+    row.update(extraction_issues=issues, canonical=r.model_dump())
+    database = args.run / "cache" / (row["input_sha256"] + ".sqlite")
+    with closing(sqlite3.connect(database)) as db:
+        [(payload,)] = db.execute("select payload from extraction")
+    if payload != r.model_dump_json():
+        raise ValueError("Canonical cache mismatch")
+    row["canonical_sha256"] = sha256(payload.encode()).hexdigest()
+    row["coverage_gaps"] = coverage_gaps(source_text, r)
+    row["source_failures"] = audit_source(r, source_text, legacy=bool(args.root))
+    row["source_failures"].extend(i for i in issues if "duration" in i or "Unattributed" in i)
+    return source_text
+
+
+def audit_templates(args, day, path, content, row):
+    resume = Resume.model_validate(row["canonical"])
+    results = {}
+    for label, template in TEMPLATES.items():
+        detail = row["templates"][label]
+        try:
+            folder = args.run / day / (path.name if args.folder else path.stem) / label
+            folder.mkdir(parents=True)
+            with patch(
+                "resume_automation.templates.renderer.write_canonical", wraps=write_canonical
+            ) as render:
+                result = convert(
+                    path.suffix.lower(), content, folder, template_id=template, defer_preview=True
+                )
+            render.assert_called_once()
+            digest = sha256(render.call_args.args[0].model_dump_json().encode()).hexdigest()
+            row.setdefault("rendered_from", {})[label] = digest
+            if digest != row["canonical_sha256"]:
+                raise ValueError("Renderer received different canonical JSON")
+            results[label] = result
+            detail["document"] = str(result.document.relative_to(args.run))
+            if args.root:
+                baselines = args.root / "Outputs" / day / label
+                if baselines.is_dir():
+                    (baseline,) = baselines.glob(path.stem.split("_")[0].split()[0][:3] + "*.pdf")
+                    row["before"][label] = len(pages(baseline))
+        except Exception as exc:
+            detail["failures"].append(f"{type(exc).__name__}: {exc}")
+    errors = batch_previews({TEMPLATES[key]: result for key, result in results.items()})
+    for label, result in results.items():
+        detail = row["templates"][label]
+        try:
+            detail["ooxml_failures"] = audit_docx(result.document, resume, label == "T1")
+            detail["failures"].extend(detail["ooxml_failures"])
+            if not result.preview:
+                raise RuntimeError(errors.get(TEMPLATES[label], "Missing PDF preview"))
+            detail["pdf"] = str(result.preview.relative_to(args.run))
+            sheets = pages(result.preview)
+            row["after"][label] = detail["pages"] = len(sheets)
+            detail["pdf_failures"] = audit_pages(result.document, sheets, resume, label == "T1")
+            detail["failures"].extend(detail["pdf_failures"])
+            report = visual_audit(result.preview, resume, TEMPLATES[label], enabled=args.visual_audit)
+            if report:
+                detail["visual"] = report.model_dump()
+                detail["visual_pages"] = min(10, len(sheets))
+                if not report.passed:
+                    detail["failures"].extend(report.defects)
+        except Exception as exc:
+            detail["failures"].append(f"{type(exc).__name__}: {exc}")
+
+
+def write_reports(run, rows):
+    lines = [
+        "| Batch | Resume | T1 before -> after | T2 before -> after | T3 before -> after | Issues | Gaps | Result |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        counts = [
+            f"{row['before'].get(t, '-')} -> {row['after'].get(t, '-')} {row['templates'][t]['status']}"
+            for t in TEMPLATES
+        ]
+        name = row["file"].replace("|", r"\|")
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    row["batch"],
+                    name,
+                    *counts,
+                    str(len(row.get("extraction_issues", []))),
+                    str(len(row.get("coverage_gaps", []))),
+                    row["status"],
+                ]
+            )
+            + " |"
+        )
+    (run / "report.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf8")
+    summary = "\n".join(lines) + "\n"
+    (run / "summary.md").write_text(summary, encoding="utf8")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, nargs="?")
+    parser.add_argument("--folder", type=Path)
+    parser.add_argument(
+        "--visual-audit", action="store_true", help="Send up to ten rendered pages to the VLM"
+    )
+    parser.add_argument(
+        "--run", type=Path, default=Path("artifacts") / datetime.now().strftime("regression-%Y%m%d-%H%M%S")
+    )
+    parser.add_argument(
+        "--responses", type=Path, help="Replay gateway responses keyed by cleaned source SHA-256"
+    )
+    args = parser.parse_args()
+    if bool(args.root) == bool(args.folder):
+        parser.error("Provide either a project root or --folder DIR")
+    files = inputs(args, parser)
+    args.run.mkdir(parents=True, exist_ok=False)
+    load_dotenv()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+    report = []
+    seen = {}
+    with patch.dict(os.environ, RESUME_CACHE_DIR=str(args.run / "cache")):
+        for day, path in files:
+            row = dict(
+                batch=day,
+                resume=path.stem,
+                file=path.name,
+                before={},
+                after={},
+                failures=[],
+                templates={t: dict(failures=[], visual=None) for t in TEMPLATES},
+            )
             report.append(row)
             try:
                 content = path.read_bytes()
-                row["gateway"] = "recorded" if args.responses else "live"
-                row["input_sha256"] = sha256(content).hexdigest()
-                with patch("resume_automation.core.extractor.request_json", side_effect=gateway) as extract:
-                    r, issues = cached_resume(".pdf", content)
-                extract.assert_called_once()
-                row["extraction_issues"] = issues
-                row["failures"].extend(i for i in issues if "duration" in i or "Unattributed" in i)
-                database = args.run / "cache" / (sha256(content).hexdigest() + ".sqlite")
-                with closing(sqlite3.connect(database)) as db:
-                    [(payload,)] = db.execute("select payload from extraction")
-                if payload != r.model_dump_json():
-                    raise ValueError("Canonical cache mismatch")
-                row["canonical_sha256"] = sha256(payload.encode()).hexdigest()
-                source = load_source(".pdf", content, preserve_layout=True).text
-                row["failures"].extend(audit_source(r, source))
-                row["failures"].extend(source_inventory(path, source, r))
-                for label, template in [("T1", "template1"), ("T2", "template2"), ("T3", "template3")]:
+                digest = row["input_sha256"] = sha256(content).hexdigest()
+                if digest not in seen:
+                    trace = {"input_sha256": digest}
                     try:
-                        folder = args.run / day / path.stem / label
-                        folder.mkdir(parents=True, exist_ok=False)
-                        baselines = args.root / "Outputs" / day / label
-                        if baselines.is_dir():
-                            (baseline,) = baselines.glob(path.stem.split("_")[0].split()[0][:3] + "*.pdf")
-                            row["before"][label] = len(pages(baseline))
-                        with patch(
-                            "resume_automation.templates.renderer.write_canonical", wraps=write_canonical
-                        ) as render:
-                            result = convert(".pdf", content, folder, template_id=template)
-                        render.assert_called_once()
-                        if render.call_args.args[0].model_dump_json() != payload:
-                            raise ValueError("Renderer received different canonical JSON")
-                        row.setdefault("rendered_from", {})[label] = sha256(
-                            render.call_args.args[0].model_dump_json().encode()
-                        ).hexdigest()
-                        sheets = pages(result.preview)
-                        row["after"][label] = len(sheets)
-                        errors = audit_pdf(result.document, sheets, r, label == "T1")
-                        row["failures"].extend(label + " " + f for f in errors)
-                    except Exception as exc:
-                        row["failures"].append(f"{label} {type(exc).__name__}: {exc}")
+                        source = extract_record(args, path.suffix.lower(), content, trace)
+                    finally:
+                        row.update(trace)
+                    seen[digest] = source, trace
+                else:
+                    source, trace = seen[digest]
+                    row.update(trace, gateway="cache")
+                row["failures"].extend(row["source_failures"])
+                if args.root:
+                    row["failures"].extend(
+                        source_inventory(path, source, Resume.model_validate(row["canonical"]))
+                    )
+                audit_templates(args, day, path, content, row)
             except Exception as exc:
                 row["failures"].append(f"{type(exc).__name__}: {exc}")
-            print(
-                day, path.stem, row["before"], row["after"], "FAIL" if row["failures"] else "PASS", flush=True
-            )
-            (args.run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    print("Batch | Resume | T1 before -> after | T2 before -> after | T3 before -> after | Result")
-    for row in report:
-        counts = [f"{row['before'].get(t, '?')} -> {row['after'].get(t, '?')}" for t in ("T1", "T2", "T3")]
-        print(row["batch"], row["resume"], *counts, "FAIL" if row["failures"] else "PASS", sep=" | ")
+            for label, detail in row["templates"].items():
+                detail["status"] = "FAIL" if detail["failures"] else "PASS" if "pages" in detail else "SKIP"
+                row["failures"].extend(label + " " + f for f in detail["failures"])
+            row["status"] = "FAIL" if row["failures"] else "PASS"
+            print(day, path.name, row["after"], row["status"], flush=True)
+            summary = write_reports(args.run, report)
+    print(summary)
     return int(any(r["failures"] for r in report))
 
 

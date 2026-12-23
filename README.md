@@ -94,3 +94,21 @@ uv run --locked --extra test python -m tests.browser_flow
 ```
 
 The browser test uses fictional resumes and a local gateway. It exercises all three layouts, OCR, previews, downloads, and partial batch failures. To try the same files manually, run `uv run --locked --extra test python -m tests.demo`.
+
+### Audit a folder of resumes
+
+Run these commands from a source checkout with LibreOffice installed. Choose a new output directory for each run.
+
+```powershell
+python -m tests.resume_regression --folder .\resumes --run artifacts\audit
+python -m tests.resume_regression --folder .\resumes --run artifacts\visual --visual-audit
+python -m tests.resume_regression .\Projects --run artifacts\originals
+```
+
+Folder mode reads supported files directly inside the directory, including Word, PDF, ODT, RTF, text, HTML and scans. The positional project root keeps the original five PDFs in `Inputs/1512` and three in `Inputs/1612`, their assignment checks and optional `Outputs` baselines.
+
+The runner verifies a single cached extraction per unique input, renders all three layouts, and groups PDF exports by LibreOffice executable. Each invocation uses a private profile seeded from a clean initialization in the current process. Set `RESUME_OFFICE_SEED=0` to disable seeding.
+
+Read `summary.md` for page counts and outcomes. Inspect `report.json` for raw, proposed repair and canonical data, validation issues, per-template Word and PDF findings, and source lines with low token coverage. A null repair means no proposal reached verification. Coverage gaps are review hints. Failures produce a nonzero exit code. Keep the entire run directory private because the report, extraction cache and documents can contain personal information.
+
+Visual critique is optional. `--visual-audit` or `RESUME_VISUAL_AUDIT=1` sends the first ten pages at most from each completed PDF as PNGs to the configured gateway. Deterministic checks inspect every page. To replay extraction, pass `--responses DIR` with one `<cleaned-source-sha256>.response` per input. For offline replay also disable repair with `RESUME_REPAIR_PASS=off` and leave visual critique disabled.

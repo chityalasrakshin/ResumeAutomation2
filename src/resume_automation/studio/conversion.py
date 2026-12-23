@@ -58,9 +58,13 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     return _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
 
 
-def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False):
+def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False, defer_preview=False):
     """Publish one Word document with its PDF preview when available."""
     layout = get_template(template_id)
+    if defer_preview and not layout.evidence_mapper:
+        document, warnings = render_document(suffix, content, folder, template, template_id=template_id,
+                                             source_only=source_only)
+        return Result(document, None, warnings)
     if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
         return template1.convert(suffix, content, Path(folder), template or layout.master)
     document, warnings = _render_for_layout(suffix, content, folder, layout, template_id, source_only=source_only)
