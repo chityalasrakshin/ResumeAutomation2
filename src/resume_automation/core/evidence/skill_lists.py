@@ -2,7 +2,16 @@
 
 import re
 
+from resume_automation.compat.universal.mapping import PROJECTS, SKILLS
 from resume_automation.compat.universal.schema import SOFT_SKILLS, split_skills
+from resume_automation.core.cleaning import normalize_bullet
+from resume_automation.core.evidence.section_evidence import (
+    QUALIFICATIONS,
+    private_line,
+    section_boundary,
+    section_heading,
+    section_parts,
+)
 from resume_automation.templates.template2.presentation import DATE_RANGE
 
 _SKILL_SECTION = re.compile(
@@ -59,7 +68,7 @@ def skill_items(content, *, coordinated=False):
         return
     content = re.sub(r"(?<=\))\s+or\s+(?=[A-Z])", ", ", content)
     for value in split_skills(content, separators=",;\u2022\n"):
-        value = re.sub(r"^and\s+", "", value, flags=re.I).strip().rstrip(".")
+        value = clean_skill(value)
         # In a product list, two names may share the final comma-separated cell.
         # A competency such as "Research and Development" is a single entry.
         names = value.split(" and ") if coordinated else [value]
@@ -98,34 +107,108 @@ COLUMN_LABEL = re.compile(
 )
 
 
+_EXCLUDED = re.compile(r"(?:soft|interpersonal|other) skills?|stakeholder engagement|industry experience", re.I)
+_PROJECT_TECH = re.compile(r"(?:project )?(?:technolog(?:y|ies)|environment)(?: used)?", re.I)
+
+
+def skill_section(label):
+    return (
+        label.casefold() == "[skills]" or _SKILL_SECTION.fullmatch(label) or section_heading(label) == SKILLS
+    )
+
+
+def excluded_skill(label):
+    return (
+        label.casefold() in SOFT_SKILLS
+        or _EXCLUDED.fullmatch(label)
+        or QUALIFICATIONS.fullmatch(label)
+        or (not skill_section(label) and _SKILL_BOUNDARY.fullmatch(label))
+    )
+
+
+def skill_boundary(line, label):
+    if label.casefold() in {"languages", "domain"} or _SKILL_CATEGORY.fullmatch(label):
+        return False
+    return (
+        excluded_skill(label)
+        or section_heading(label)
+        or section_boundary(line, label)
+        or DATE_RANGE.search(line)
+    )
+
+
+def clean_skill(item):
+    item = re.sub(r"^(?:[-–—]\s*|and\s+)+", "", item.strip(), flags=re.I).rstrip(" .-")
+    item = re.sub(r"\s+etc$", "", item, flags=re.I)
+    if (
+        excluded_skill(item)
+        or re.fullmatch(r"(?:v?\d+(?:\.[\dx]+)*|etc|Jm)", item, re.I)
+        or item.endswith("&")
+    ):
+        return ""
+    return item
+
+
+def skill_columns(line):
+    cells = [part.strip() for part in line.strip("| ").split("|")]
+    return cells if len(cells) > 1 and all(_SKILL_CATEGORY.fullmatch(cell) for cell in cells) else []
+
+
 def skill_rows(markdown):
-    """Join visual continuations inside skill sections before tokenizing values."""
+    """Join visual continuations and exclude nontechnical blocks before tokenizing."""
     rows = []
-    active = False
-    for line in markdown.splitlines():
-        label = line.strip(" #:")
-        if _SKILL_SECTION.fullmatch(label) or label == "[Skills]" or re.match(
-            r"^(?:Testing Skills|Tools|Tech Stack|Technical Environment):", line, re.I
-        ):
-            active = True
-        elif _SKILL_BOUNDARY.fullmatch(label) or DATE_RANGE.search(line):
+    active = blocked = False
+    lines = [normalize_bullet(line).replace("**", "") for line in markdown.splitlines()]
+    explicit = any(skill_section(section_parts(line)[0]) for line in lines)
+    for line in lines:
+        label, detail = section_parts(line)
+        heading = section_heading(label)
+        if private_line(line):
             active = False
+            rows.append("[Boundary]")
+            continue
+        line = line.strip("# ")
+        if skill_section(label) or (label.casefold() == "testing skills" and detail):
+            active, blocked = True, False
+        elif skill_boundary(line, label):
+            active = False
+            project = heading == PROJECTS or re.match(r"^(?:project\b|name of the project)", label, re.I)
+            blocked = bool(_EXCLUDED.fullmatch(label) or QUALIFICATIONS.fullmatch(label))
+            if blocked or (explicit and project):
+                rows.append("[Boundary]")
+                continue
+        elif blocked or (explicit and not active and _PROJECT_TECH.fullmatch(label)):
+            continue
+        elif active and detail and re.match(r"^[^:|]+\s[-–—]\s", line):
+            line = f"{label}: {detail}"
         elif active and COLUMN_LABEL.match(line):
             line = COLUMN_LABEL.sub(r"\1: ", line)
-        elif (active and rows and line and label.casefold() not in {"domains", "testing & quality engineering"}
-              and not line.startswith("- ") and not re.search(r"[:|]", line)):
+        elif (
+            active
+            and rows
+            and line
+            and label.casefold() not in {"domains", "testing & quality engineering"}
+            and not line.startswith("- ")
+            and not re.search(r"[:|]", line)
+            and not is_skill_heading(label)
+        ):
             previous = rows[-1]
-            if (previous.startswith("- ") or previous.endswith(",") or previous.count("(") > previous.count(")")
-                    or (": " in previous and "," in previous and not previous.endswith("."))):
+            if (
+                previous.endswith((",", ";", "&", " and"))
+                or previous.count("(") > previous.count(")")
+                or re.match(r"^(?:and |Management\b|\d+\.[\dx])", line)
+                or (": " in previous and "," in previous and not previous.endswith("."))
+            ):
                 rows[-1] += " " + line.strip()
                 continue
         rows.append(line)
     return "\n".join(rows)
 
 
-def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
+def recover_skill_lists(skills: dict[str, list[str]], markdown: str, *, prepared=False) -> None:
     """Recover explicit lists across sections and table cells, preserving model categories."""
-    markdown = skill_rows(markdown)
+    if not prepared:
+        markdown = skill_rows(markdown)
     seen_skills = {
         item.rstrip(".").casefold() for items in skills.values() for value in items for item in split_skills(value)
     }
@@ -154,7 +237,7 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
             in_skills_section = True
             table_categories = []
             continue
-        if len(cells) > 1 and all(_SKILL_CATEGORY.fullmatch(value) for value in cells):
+        if skill_columns(line):
             table_categories = cells
             continue
         if (
@@ -178,7 +261,7 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
         parts = re.split(r"\s*(?::|\||\s[-–—]\s)\s*", line, maxsplit=1)
         label = parts[0].strip()
         value = parts[1].strip() if len(parts) == 2 else ""
-        if _SKILL_SECTION.fullmatch(label):
+        if skill_section(label):
             if "competenc" in label.casefold():
                 active_category = label.title()
             elif "tools" in label.casefold() and "skills" in label.casefold():
@@ -190,11 +273,11 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
             active_category = skill_category(label)
         elif in_skills_section and label.casefold() == "domain" and value:
             active_category = label
-        elif _SKILL_BOUNDARY.fullmatch(label) or ("|" in line and DATE_RANGE.search(line)):
+        elif skill_boundary(line, label):
             active_category = ""
             in_skills_section = False
             continue
-        elif in_skills_section and len(parts) == 2 and re.fullmatch(r"[\w &/+-]{1,45}", label):
+        elif in_skills_section and len(parts) == 2 and re.fullmatch(r"[\w ,&/()+.-]{1,90}", label):
             active_category = label
         elif active_category and len(parts) == 1:
             qualifier = _EXPERIENCE_PREFIX.match(line)
@@ -254,7 +337,7 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
 
 
 def is_skill_heading(text: str) -> bool:
-    return bool(_SKILL_SECTION.fullmatch(text) or _SKILL_CATEGORY.fullmatch(text))
+    return bool(skill_section(text) or _SKILL_CATEGORY.fullmatch(text))
 
 
 def organize_skills(skills, source_text):

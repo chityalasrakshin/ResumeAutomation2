@@ -112,6 +112,165 @@ class CanonicalTests(TestCase):
         self.assertEqual(data.education, ["BSc"])
         self.assertEqual(data.skills["Tools"], ["Postman", "Git", "SQL"])
 
+    def test_summary_aliases_end_the_contact_banner(self):
+        for heading in (
+            "Personal Summary",
+            "Professional Profile",
+            "Executive Summary",
+            "Career Objective",
+            "Summary of Qualifications",
+            "About Me",
+        ):
+            with self.subTest(heading=heading):
+                data = resume(summary=["QA Lead | Data", "Built services.", "Acme"])
+                verify_resume(
+                    data,
+                    f"Taylor Example\nQA Lead | Data\n## **{heading}:**\n"
+                    "☐ Built services.\n✓ Tested releases.\n✔ Mentored staff.\nWork History\nAcme",
+                )
+                self.assertEqual(data.summary, ["Built services.", "Tested releases.", "Mentored staff."])
+        self.assertEqual(clean_text("☐ One\n☑ Two\n✓Three\n✔ Four"), "- One\n- Two\n- Three\n- Four")
+
+    def test_section_stops_at_fields_and_adjacent_headings(self):
+        for boundary in (
+            "Name: Alex",
+            "Email: test@example.org",
+            "Phone: 12345678",
+            "Location: London",
+            "Technical Summary",
+            "Technical Skill Set",
+            "Core Competencies",
+            "Roles & Responsibilities",
+            "Areas of Expertise",
+            "Work History",
+            "Organizational Experience",
+            "Major Project Summary",
+            "Project 12",
+            "Name of the Project: Billing",
+            "Accomplishments",
+            "Professional Awards / Achievements",
+            "Educational Qualifications",
+            "Academic Details",
+            "Business Domains",
+            "Availability",
+            "Visa status",
+            "References",
+            "#HRJ#ABC",
+        ):
+            with self.subTest(boundary=boundary):
+                data = resume(summary=["Wrong section"], certifications=["Wrong section"])
+                verify_resume(
+                    data,
+                    f"Profile\n✓ Built APIs.\n{boundary}\nWrong section\n"
+                    f"Certifications\n☑ ISTQB\n{boundary}\nWrong section",
+                )
+                self.assertEqual(data.summary, ["Built APIs."])
+                self.assertEqual(data.certifications, ["ISTQB"])
+
+    def test_qualification_columns_noise_and_duplicate_rows(self):
+        noise = [
+            "Availability: Now",
+            "Notice Period: 30 days",
+            "Visa status: valid",
+            "Citizenship: UK",
+            "References available on request",
+            "Page 2 of 4",
+            "#HRJ#123",
+            "Name: Alex",
+        ]
+        data = resume(
+            education=["BSc |", "MSc | PMP", *noise],
+            certifications=["ISTQB", "AWS", *noise],
+            achievements=["Star Award"],
+            additional_info=["French", *noise],
+        )
+        verify_resume(
+            data,
+            "Qualification and Certifications\nBSc | ISTQB\nMSc | PMP\n"
+            "Certifications\nAWS | 2022\nAwards\nStar Award | 2023\n"
+            "Additional Information\nFrench\n" + "\n".join(noise),
+        )
+        self.assertEqual(data.education, ["BSc", "MSc"])
+        self.assertEqual(data.certifications, ["ISTQB", "AWS", "PMP"])
+        self.assertEqual(data.achievements, ["Star Award"])
+        self.assertEqual(data.additional_info, ["French"])
+
+    def test_organization_requires_evidence_outside_links(self):
+        data = resume(
+            projects=[
+                Project(employer="Coforge", client="Real Ltd", title="Billing"),
+                Project(employer="Real Ltd", client="FakeCo", title="Reports"),
+            ]
+        )
+        verify_resume(
+            data,
+            "Taylor Example\ntaylor@coforge.com\nhttps://fakeco.org/about\n"
+            "Employment\nReal Ltd\nBilling\nReports",
+        )
+        self.assertFalse(any(p.employer == "Coforge" or p.client == "FakeCo" for p in data.projects))
+        self.assertTrue(any(p.employer == "Real Ltd" for p in data.projects))
+
+    def test_explicit_skill_evidence_and_pdf_wraps(self):
+        category = "Cloud, Build & Release / Deployment Tools"
+        data = resume(
+            skills={
+                "Soft skills": ["Negotiation"],
+                "Skills": [
+                    "Djed Application",
+                    "Whereis.com",
+                    "7.0",
+                    "9.x",
+                    "11.x",
+                    "Jm",
+                    "etc",
+                    "Stakeholder Engagement",
+                    "Interpersonal Skills",
+                    "Other Skills",
+                    "Industry Experience",
+                    "Educational Qualifications",
+                    "Qualification and Certifications",
+                    "Management",
+                    "Facilitation",
+                ],
+            }
+        )
+        verify_resume(
+            data,
+            f"Technical Skill Set\n{category}: Git, Jenkins -\n"
+            "Testing: - Release & Deployment\nManagement, and Risk-Based Testing, 9.x, 11.x, Jm, etc\n"
+            "Tools: Software Performance Monitors &\nProfilers, Postman\n"
+            "Soft skills: Negotiation\nInterpersonal Skills\nFacilitation\nStakeholder Engagement\n"
+            "Industry Experience\nOther Skills\nEducational Qualifications\nQualification and Certifications\n"
+            "Project 1: Whereis.com\nTechnology: Djed Application, 7.0\nEnvironment: Tomcat, etc",
+        )
+        self.assertEqual(
+            data.skills,
+            {
+                category: ["Git", "Jenkins"],
+                "Testing": ["Release & Deployment Management", "Risk-Based Testing"],
+                "Tools": ["Software Performance Monitors & Profilers", "Postman"],
+            },
+        )
+
+    def test_skill_columns_and_project_only_fallback(self):
+        data = resume()
+        verify_resume(
+            data,
+            "Technical Skills\nProgramming Languages | Databases\nGo | PostgreSQL\n"
+            "Testing - Release & Deployment\nManagement\nProject 1\nEnvironment: OldTool",
+        )
+        self.assertEqual(
+            data.skills,
+            {
+                "Programming Languages": ["Go"],
+                "Databases": ["PostgreSQL"],
+                "Testing": ["Release & Deployment Management"],
+            },
+        )
+        data = resume()
+        verify_resume(data, "Project 1: Billing\nEnvironment: SQL, Oracle 9.x, 7.0, etc")
+        self.assertEqual(data.skills, {"Tools": ["SQL", "Oracle 9.x"]})
+
     def test_repeated_highlights_and_empty_assignments(self):
         duty = "Delivered testing for the Reel Star mobile app."
         highlight = "Reel Star mobile app."

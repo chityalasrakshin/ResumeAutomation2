@@ -1,6 +1,13 @@
 import re
 
-MARKS = r"[▸●»•▪➢]"
+MARKS = r"[▸●»•▪➢☐☑☒✓✔✕✗✘✅⬜◦⁃⮚○■□◆◇►➤★❖\uf076\uf0a7]\ufe0f?"
+PAGE = re.compile(r"(?:.*\|\s*)?page\s*\d+(?:\s*(?:of|/)\s*\d+)?|\d+\s+of\s+\d+", re.I)
+
+
+def normalize_bullet(line):
+    return re.sub(r"^(?:(?:" + MARKS + r"|[-*–—·]\s+)\s*)+", "- ", line.strip())
+
+
 HEADINGS = {
     "key projects": "Projects",
     "selected project highlights": "Projects",
@@ -17,15 +24,13 @@ def clean_text(raw):
     raw = re.sub(r"(?<=[a-z])(?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4})", " ", raw)
     for line in raw.splitlines():
         line = line.strip()
-        if re.fullmatch(r"(?:.*\|.*?)?page\s+\d+\s+of\s+\d+|official\s*:\s*sensitive", line, re.I):
+        if PAGE.fullmatch(line) or re.fullmatch(r"official\s*:\s*sensitive", line, re.I):
             continue
-        bullet = re.match(r"(?:[-*]\s*)?" + MARKS, line)
+        line = normalize_bullet(line)
         line = re.sub(MARKS, " ", line)
         line = re.sub(r"\|(?:\s*\|)+", " ", line)
         line = re.sub(r"\.(?:\s+\.)+\s*$", ".", line)
         line = " ".join(line.split())
-        if bullet:
-            line = "- " + line.lstrip("-* ")
         label = line.casefold().strip(" #-:")
         heading = HEADINGS.get(label)
         if heading or re.fullmatch(

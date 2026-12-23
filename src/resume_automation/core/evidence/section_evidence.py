@@ -12,16 +12,20 @@ from resume_automation.compat.universal.mapping import (
     META,
     PROJECT,
     PROJECTS,
+    SKILLS,
     SUMMARY,
     title_role,
 )
+from resume_automation.core.cleaning import PAGE, normalize_bullet
 from resume_automation.core.evidence.education import education_entries
 from resume_automation.core.evidence.overviews import NUMBERED_PROJECT, PROJECT_LABEL
-from resume_automation.core.evidence.skill_lists import is_skill_heading
 from resume_automation.core.evidence.summary import summary_items
 from resume_automation.templates.template2.presentation import DATE_RANGE, display_duration
 
 _SECTION_SPELLINGS = {
+    "summary of qualifications": SUMMARY, "qualifications summary": SUMMARY,
+    "technical summary": SKILLS, "technical skill set": SKILLS, "areas of expertise": SKILLS,
+    "academic details": EDUCATION, "major project summary": PROJECTS,
     "employement history": JOBS, "previous experience": JOBS,
     "academic qualification": EDUCATION, "educational qualification": EDUCATION,
     "certfications": CERTS, "certifications and professional awards": CERTS,
@@ -34,6 +38,57 @@ _FIELD_LABEL = re.compile(
 )
 _FIELD_PREFIX = re.compile(r"(?:^[#| \t]*|(?<=\|)[ \t]*)" + _FIELD_LABEL.pattern + r"[ \t]*[:|][ \t]*",
                            re.I | re.M)
+
+
+CONTACT = re.compile(
+    r"(?:full |candidate )?name|e-?mail(?: id| address)?|phone|mobile|contact"
+    r"|telephone|location|(?:mobile|phone|contact) (?:no\.?|number)",
+    re.I,
+)
+ADMIN = re.compile(r"availability|notice period|visa(?: status)?|citizenship|references?", re.I)
+QUALIFICATIONS = re.compile(r"(?:educational )?qualifications?\s*(?:and|&|\|)\s*certifications?", re.I)
+_OTHER = re.compile(
+    r"(?:roles?\s*(?:&|and)\s*|key )?responsibilities|business domains?|target role alignment|"
+    r"professional development|languages & work rights|career highlights|other skills|"
+    r"stakeholder engagement|industry experience|(?:major )?project summary|project\s*#?\s*\d+.*",
+    re.I,
+)
+
+
+def section_parts(raw):
+    line = normalize_bullet(raw).removeprefix("- ").replace("**", "").strip("# |")
+    parts = re.split(r"\s*(?:[:|]|\s[-–—]\s)\s*", line, maxsplit=1)
+    return parts[0], parts[1] if len(parts) > 1 else ""
+
+
+def private_line(raw):
+    line = normalize_bullet(raw).removeprefix("- ").replace("**", "").strip("| ")
+    label, _ = section_parts(line)
+    return bool(
+        re.search(r"#HRJ#", line, re.I)
+        or PAGE.fullmatch(line)
+        or ADMIN.fullmatch(label)
+        or re.match(
+            r"^(?:references? (?:available|on request)|available upon request|"
+            r"notice period\b|visa status\b|availability\b|citizenship\b)",
+            line,
+            re.I,
+        )
+        or CONTACT.fullmatch(label)
+    )
+
+
+def section_boundary(raw, label):
+    return bool(
+        private_line(raw)
+        or EXTRA.fullmatch(label)
+        or _OTHER.fullmatch(label)
+        or QUALIFICATIONS.fullmatch(raw.strip("| :"))
+        or _FIELD_LABEL.fullmatch(label)
+        or META.match(raw)
+        or project_heading(raw)
+        or raw.startswith("[")
+    )
 
 
 def field_values(text):
@@ -65,7 +120,7 @@ def repair_heading(label):
 
 
 def section_heading(label):
-    label = label.strip()
+    label = re.sub(r"\s*/\s*", " and ", label.strip("# *:|-"))
     if heading := _SECTION_SPELLINGS.get(label.casefold()):
         return heading
     label = repair_heading(label)
@@ -132,6 +187,8 @@ def include_profile_introduction(text):
 
 def explicit_sections(text):
     """Read section entries from their heading up to the next boundary."""
+    from resume_automation.core.evidence.skill_lists import is_skill_heading
+
     result = {}
     active = ""
     for raw in text.splitlines():
@@ -144,10 +201,9 @@ def explicit_sections(text):
             if active == SUMMARY and result[active]:
                 result[active].append("")
             line = values[0].strip() if values else ""
-        elif (heading or project_heading(line) or META.match(line) or EXTRA.fullmatch(label.strip())
+        elif (heading or section_boundary(raw, label.strip())
               or (active == SUMMARY and is_skill_heading(label.strip()))
-              or (values and _FIELD_LABEL.fullmatch(label.strip())) or
-              (raw.lstrip().startswith("#") and not (active == EDUCATION and re.match(r"^\s*#\d+\s", raw)))):
+              or (raw.lstrip().startswith("#") and not (active == EDUCATION and re.match(r"^\s*#\d+\s", raw)))):
             active = ""
         if active and line:
             if active == EDUCATION and re.match(r"^\s*#\d+\s", raw):

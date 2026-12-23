@@ -3,14 +3,36 @@
 import re
 from collections import defaultdict
 
+from resume_automation.compat.universal.mapping import (
+    AWARDS,
+    CERTS,
+    EDUCATION,
+    JOBS,
+    LINK,
+    PROJECTS,
+    SKILLS,
+    SUMMARY,
+)
 from resume_automation.compat.universal.schema import ProjectBlock, split_skills
-from resume_automation.core.cleaning import HEADINGS, clean_text
+from resume_automation.core.cleaning import HEADINGS, clean_text, normalize_bullet
 from resume_automation.core.evidence.overviews import match_sections, sections
+from resume_automation.core.evidence.section_evidence import (
+    QUALIFICATIONS,
+    private_line,
+    section_boundary,
+    section_heading,
+    section_parts,
+)
 from resume_automation.core.evidence.skill_lists import (
     _NARRATIVE,
+    clean_skill,
+    excluded_skill,
     is_skill_heading,
     recover_skill_lists,
+    skill_boundary,
+    skill_columns,
     skill_rows,
+    skill_section,
 )
 from resume_automation.core.experience import role_header, work_entries
 from resume_automation.core.schema import Assignment, Project
@@ -109,43 +131,44 @@ def verified_skills(categories, text, issues):
             skill_lines[-1] += " " + line
         else:
             skill_lines.append(line)
-    evidence = text
     text = "\n".join(skill_lines)
     explicit = defaultdict(list)
     active = False
     category = ""
+    columns = []
     for line in text.splitlines():
         if line.startswith("- ") and category and ":" not in line and "|" not in line:
             category = ""
         line = line.strip("- ")
-        if re.fullmatch(
-            r"\[Skills\]|(?:technical|key|core|professional) skills|skills|system experience|technical environment|core competencies",
-            line.rstrip(":"),
-            re.I,
-        ):
-            active, category = True, ""
+        label, detail = section_parts(line)
+        if skill_section(label):
+            active, category, columns = True, "", []
+            if not detail:
+                continue
+            line = detail
+        elif not active or not line:
             continue
-        if not active or not line:
+        elif dates(line) or skill_boundary(line, label):
+            active, category = False, ""
             continue
-        if dates(line) or re.search(
-            r"^(?:client\b|role\b|\[|(?:work |professional )?experience\b|employ(?:ment|er)\b|projects?\b|"
-            r"summary\b|education\b|certifications?\b|achievements?\b|languages known\b)",
-            line,
-            re.I,
-        ):
-            active = False
+        cells = line.strip("| ").split("|")
+        if headers := skill_columns(line):
+            columns = headers
             continue
+        if columns and len(columns) == len(cells):
+            for column, value in zip(columns, cells):
+                explicit[column].extend(split_skills(value))
+            continue
+        columns = []
         if line.lower() in {"domains", "testing & quality engineering"}:
             category = line
             continue
         if line.count("|") >= 2 and ":" not in line.partition("|")[0]:
             explicit[category or "Tools"].extend(line.split("|"))
             continue
-        pair = re.fullmatch(r"([^:|]{1,60})\s*[:|]\s*(.*)", line)
+        pair = re.fullmatch(r"([^:|]{1,90})\s*[:|]\s*(.*)", line)
         if pair:
             category, line = pair[1].strip(), pair[2]
-            if "|" in category or len(category.split()) > 7:
-                category = "Skills"
         if category and line:
             explicit[category].extend(split_skills(line))
 
@@ -156,10 +179,15 @@ def verified_skills(categories, text, issues):
         "\n".join(
             line for line in skill_text.replace("[Skills]", "Skills").splitlines() if line.count("|") < 2
         ),
+        prepared=True,
     )
+    listed = [clean_skill(v) for group in (explicit, recovered) for values in group.values() for v in values]
+    listed_keys = {key(v) for v in listed}
     result = defaultdict(list)
     seen = set()
     for label, values in [*explicit.items(), *categories.items(), *recovered.items()]:
+        if excluded_skill(label.strip(" :")):
+            continue
         if label.casefold() == "skill sets / testing methodology":
             # This section mixes named methods with descriptions of work.
             # Recover quoted product names from usage statements independently.
@@ -179,9 +207,9 @@ def verified_skills(categories, text, issues):
         if (
             not label
             or "|" in label
-            or re.search(r"[,;:]", label)
-            or len(label.split()) > 8
-            or corrupted
+            or re.search(r"[;:]", label)
+            or (len(label.split()) > 8 and not category_heading)
+            or (corrupted and not category_heading)
             or any(label.casefold().endswith(" " + h) for h in HEADINGS)
             or not (
                 category_heading
@@ -206,9 +234,9 @@ def verified_skills(categories, text, issues):
             if _NARRATIVE.match(value):
                 continue
             for item in (s for part in value.split("|") for s in split_skills(part)):
-                item = " ".join(item.split())
-                item = item.strip(" .") if not item.startswith(".") else item.strip()
-                item = re.sub(r"\s+etc$", "", item, flags=re.I)
+                item = clean_skill(" ".join(item.split()))
+                if not item:
+                    continue
                 if item.casefold() in {"domains", "testing & quality engineering", "[skills]"}:
                     continue
                 if ":" in item and item.partition(":")[0] in explicit:
@@ -219,18 +247,15 @@ def verified_skills(categories, text, issues):
                         break
                 if item.isdecimal() or item.count("(") != item.count(")"):
                     continue
-                if any(key(item) != key(v) and supported(item, v) for v in explicit.get(label, [])):
-                    if value in categories.get(label, []) and not any(
-                        key(item) == key(v) for v in explicit[label]
-                    ):
-                        continue
+                if key(item) not in listed_keys and any(supported(item, v) for v in listed):
+                    continue
                 if _NARRATIVE.match(item) or (len(item.split()) > 10 and "(" not in item):
                     continue
-                if not supported(item, evidence):
+                if not supported(item, text):
                     # Keep the stated base product if the model supplied unsupported qualifiers.
                     base = item.partition("(")[0].strip()
                     issues.append(f"Unsupported skill: {item}")
-                    if base == item or not supported(base, evidence):
+                    if base == item or not supported(base, text):
                         continue
                     item = base
                 token = skill_key(item)
@@ -615,77 +640,128 @@ def group_client_assignments(projects, text):
                 parent.responsibilities.append(line[2:])
 
 
+def section_tokens(value):
+    return " ".join(re.findall(r"[\w+#]+", value.casefold()))
+
+
 def recover_sections(resume, text):
-    labels = {
-        "education": "education",
-        "academic qualifications": "education",
-        "certifications": "certifications",
-        "professional summary": "summary",
-        "profile summary": "summary",
-        "summary": "summary",
-        "achievements": "achievements",
-        "key achievements": "achievements",
+    """Collect complete entries before reconciling them with the extractor's rows."""
+    fields = {
+        EDUCATION: "education",
+        CERTS: "certifications",
+        SUMMARY: "summary",
+        AWARDS: "achievements",
         "languages known": "languages",
     }
+    collected = defaultdict(list)
+    banner = []
+    combined_rows = set()
+    in_banner = True
     active = ""
     experience = False
     pending = []
 
     def flush():
         if pending:
-            value = " ".join(pending)
-            values = getattr(resume, active)
-            claimed = [v for field in set(labels.values()) if field != active for v in getattr(resume, field)]
-            if key(value) not in {key(v) for v in claimed} and key(value) not in key(" ".join(values)):
-                values.append(value)
+            collected[active].append(" ".join(pending))
             pending.clear()
 
-    for line in text.splitlines():
-        heading = line.strip(" #:").casefold()
-        if heading in {"work history", "professional experience", "employment history", "experience"}:
-            experience = True
-        elif heading in {
-            "education",
-            "certifications",
-            "languages",
-            "professional development",
-            "additional information",
-            "[qualifications]",
-        }:
-            experience = False
-        if heading in labels:
+    for raw in text.splitlines():
+        raw = normalize_bullet(raw)
+        line = raw.removeprefix("- ").replace("**", "").strip()
+        if not line and active == "summary":
             flush()
-            if experience and labels[heading] == "achievements":
+        if not line or re.fullmatch(r"[ |:-]+", line):
+            continue
+        label, detail = section_parts(line)
+        heading = section_heading(label)
+        if label.casefold() == "languages known":
+            heading = "languages known"
+        combined = QUALIFICATIONS.fullmatch(line.strip("| :"))
+        boundary = (
+            heading
+            or combined
+            or section_boundary(raw, label)
+            or is_skill_heading(label)
+            or (active not in {"education", "combined"} and dates(line))
+            or re.search(r"\(clients?\s*:", line, re.I)
+        )
+        if in_banner:
+            if (
+                heading
+                or combined
+                or is_skill_heading(label)
+                or raw.startswith("- ")
+                or (not private_line(raw) and (len(line.split()) > 7 or line.endswith(".")))
+            ):
+                in_banner = False
+            else:
+                banner.append(line)
+        if boundary:
+            flush()
+            if heading in (JOBS, PROJECTS):
+                experience = True
+            elif heading in (SUMMARY, EDUCATION, CERTS, SKILLS) or combined:
+                experience = False
+            active = fields.get(heading, "")
+            if experience and heading == AWARDS:
                 active = ""
+            if combined:
+                active = "combined"
                 continue
-            active = labels[heading]
-        elif heading in {
-            "technical environment",
-            "work history",
-            "target role alignment",
-            "core competencies",
-            "professional development",
-            "languages & work rights",
-            "professional experience",
-            "career highlights",
-        } or (active and (dates(line) and active != "education" or re.search(r"\(clients?\s*:", line, re.I))):
+            if not active:
+                continue
+            collected.setdefault(active, [])
+            line = detail
+        if not active or not line:
+            continue
+        if active == "combined":
+            if line.startswith("|") and line.endswith("|") and line.count("|") >= 3:
+                line = line[1:-1]
+            left, sep, right = line.partition("|")
+            if sep:
+                if left.strip() and right.strip():
+                    combined_rows.add(section_tokens(line))
+                for field, cell in (("education", left), ("certifications", right)):
+                    if cell.strip() and not private_line(cell):
+                        collected[field].append(cell.strip())
+            continue
+        if raw.startswith("- ") or active not in {"summary", "achievements"}:
             flush()
-            active = ""
-        elif line and (
-            line.startswith("[")
-            or re.match(
-                r"^(?:(?:technical|key|core) skills|skills|projects?|client|employer|role|duration|experience|employment|responsibilities|additional information)\b",
-                line,
-                re.I,
-            )
-        ):
-            flush()
-            active = ""
-        elif active and line:
-            if line.startswith("- ") or active not in {"summary", "achievements"}:
-                flush()
-            pending.append(line.removeprefix("- ").strip())
+        pending.append(line.strip("| "))
     flush()
+
+    # Check the extractor's candidates before merging. A row copied into the
+    # wrong field must not prevent recovery of the correctly attributed fact.
+    for field in (*fields.values(), "additional_info"):
+        values = getattr(resume, field)
+        cleaned = []
+        scoped = field in {"summary", "certifications"} and field in collected
+        local = section_tokens(" ".join(collected.get(field, [])))
+        for value in values:
+            lines = [part for part in value.splitlines() if not private_line(part)]
+            value = "\n".join(lines).strip("| ")
+            token = section_tokens(value)
+            if not token or token in combined_rows or (scoped and not supported(token, local)):
+                continue
+            cleaned.append(value)
+        values[:] = cleaned
+
+    for field, entries in collected.items():
+        values = getattr(resume, field)
+        claimed = (
+            {section_tokens(v) for other in fields.values() if other != field for v in getattr(resume, other)}
+            if field == "education"
+            else set()
+        )
+        for value in entries:
+            token = section_tokens(value)
+            if not token or token in claimed or supported(token, section_tokens(" ".join(values))):
+                continue
+            if "|" in value and any(supported(section_tokens(v), token) for v in values):
+                continue
+            values.append(value)
+    return ("\n".join(banner) if not in_banner else ""), "summary" in collected
 
 
 def remove_repeated_highlights(projects, text):
@@ -727,7 +803,7 @@ def verify_resume(resume, text, tables=()):
     text = re.sub(r"\(clients?\s*:[^)]+\)", lambda m: " ".join(m[0].split()), text, flags=re.I)
     group_client_assignments(resume.projects, text)
     recover_role_fields(resume.projects, text)
-    recover_sections(resume, text)
+    excluded, has_profile = recover_sections(resume, text)
     recover_assignments(resume, text)
     recover_descriptions(resume, text, tables, issues)
     resume.skills = verified_skills(resume.skills, text, issues)
@@ -749,22 +825,17 @@ def verify_resume(resume, text, tables=()):
         not resume.candidate_name
         and re.fullmatch(r"[^\d:|@\[\]]{2,65}", fallback_name)
         and 1 < len(fallback_name.split()) < 6
+        and not section_heading(fallback_name)
         and not re.search(r"profile|resume|summary|curriculum|skills", fallback_name, re.I)
     ):
         resume.candidate_name = fallback_name
     # Restrict header and alignment exclusions to their actual source spans.
-    header = re.split(
-        r"^(?:professional summary|profile summary|profile|summary|technical skills|work history|professional experience)\s*:?\s*$",
-        text,
-        maxsplit=1,
-        flags=re.I | re.M,
-    )
-    excluded = header[0] if len(header) > 1 else ""
     alignment = re.search(r"^TARGET ROLE ALIGNMENT\s*\n((?:- [^\n]*\n?)+)", text, re.M | re.I)
     if alignment:
         excluded += "\n" + alignment[0]
-    for field in ("summary", "additional_info"):
-        setattr(resume, field, [v for v in getattr(resume, field) if not supported(v, excluded)])
+    resume.additional_info = [v for v in resume.additional_info if not supported(v, excluded)]
+    if not has_profile:
+        resume.summary = [v for v in resume.summary if not supported(v, excluded)]
     for index in range(len(resume.education) - 1, 0, -1):
         program, detail = resume.education[index - 1 : index + 1]
         if (
@@ -784,12 +855,17 @@ def verify_resume(resume, text, tables=()):
         if fresh:
             summary.append(" ".join(fresh))
     resume.summary = summary
+    organization_text = LINK.sub(" ", source_words)
+    organization_text = re.sub(
+        r"\b(?:[\w-]+\.)+(?:com|org|net|edu|io|co\.uk|in|au)\b\S*", " ", organization_text, flags=re.I
+    )
     projects = []
     for project in resume.projects:
         for entry in [project, *project.sub_projects]:
             for field in ("employer", "client", "title", "role"):
                 value = getattr(entry, field, "")
-                if value and (not supported(value, source_words) or value.casefold() in HEADINGS):
+                evidence = organization_text if field in {"employer", "client"} else source_words
+                if value and (not supported(value, evidence) or value.casefold() in HEADINGS):
                     setattr(entry, field, "")
             entry.responsibilities = responsibilities(entry.responsibilities, source_tokens, issues)
             entry.description = " ".join(grounded([entry.description], source_tokens, issues, "description"))
@@ -880,9 +956,7 @@ def verify_resume(resume, text, tables=()):
         for child in parent.sub_projects:
             child.responsibilities = [duty for duty in child.responsibilities if key(duty) not in shared]
     verify_periods(resume.projects, text, issues)
-    resume.additional_info = [
-        v for v in unique(resume.additional_info) if not re.match(r"^(?:phone|mobile|e-?mail)\s*:", v, re.I)
-    ]
+    resume.additional_info = [v for v in unique(resume.additional_info) if not private_line(v)]
     for project in resume.projects:
         for child in project.sub_projects:
             if child.title:

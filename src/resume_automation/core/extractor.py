@@ -14,11 +14,13 @@ or bullet is not a new job. Keep overarching duties on the parent exactly once. 
 project titles. Copy only explicitly associated dates, never inherit parent or adjacent dates.
 Preserve numbered substeps as newline-separated numbered lines within their parent responsibility.
 Join narrative soft wraps and retain unbulleted continuations. Separate skill lines are separate
-items unless clearly wrapped. Preserve skill categories and domain distinctions. Include tools
-and modules from project descriptions. Never expand abbreviated products or cloud services.
-Ignore name/contact banners, role subtitles, target role alignment and declarations. Put technical
-environment lists in skills. Copy skill names only, excluding category prefixes and narrative
-clauses. Keep parenthetical lists intact. Merge selected project highlights with overlapping duties.
+items unless clearly wrapped. Preserve skill categories and domain distinctions. Use explicit
+technical skill lists first. Only use project environment lists as a fallback. Never expand
+abbreviated products or cloud services. Ignore name/contact banners, role subtitles, target role
+alignment and declarations. Exclude availability, visa, references, tracking tags, page footers
+and soft skills. Keep qualifications and certification columns separate. Copy skill names only,
+excluding category prefixes and narrative clauses. Keep parenthetical lists intact.
+Merge selected project highlights with overlapping duties.
 Keep employer achievements on their project. Extract dated assignments and each Client (Location):
 engagement separately, with dates only in duration. Keep education descriptions with their program.
 Use empty strings, arrays or null for absent facts. Never include section headings as content."""
