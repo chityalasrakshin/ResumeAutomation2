@@ -56,6 +56,20 @@ def clean_text(raw):
     return "\n".join(lines).strip()
 
 
+def split_word_stories(text):
+    """Separate running stories from section text while retaining textbox content."""
+    if not text.startswith(("[Header", "[Footer", "[Textbox] ")):
+        return [], [], text
+    headers, footers, body = [], [], []
+    for line in text.splitlines():
+        match = re.match(r"^\[(Header|Footer)(?: textbox)?\] (.*)", line)
+        if match:
+            (headers if match[1] == "Header" else footers).append(match[2])
+        else:
+            body.append(line.removeprefix("[Textbox] "))
+    return headers, footers, "\n".join(body).lstrip("\n")
+
+
 def decode_text(content):
     if content.startswith((b"\xff\xfe", b"\xfe\xff")):
         value = content.decode("utf-16")

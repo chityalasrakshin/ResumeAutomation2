@@ -77,7 +77,9 @@ On Linux with a finite cgroup v2 memory limit, Studio checks memory while a conv
 | `STUDIO_OCR_ENGINE` | Studio and folder conversions use RapidOCR locally by default. Docker sets `tesseract` for English PDF scans and image uploads. This runs the installed Tesseract executable once per page. |
 | `STUDIO_HOST`, `STUDIO_PORT`, `STUDIO_SECURE_COOKIE`, `STUDIO_REQUIRE_AUTH`, `STUDIO_ACCESS_USER`, `STUDIO_ACCESS_PASSWORD` | Server address and access settings |
 
-Studio and the CLI send cleaned resume text to the configured gateway on a cache miss. On Windows, the default application data directory is `%LOCALAPPDATA%\Coforge\ResumeStudio`. Studio stores uploads and results under `output\studio`, with a default result retention of 24 hours. Share `.env.example` with the source and keep `.env`, local Python environments, and resume data private.
+On a cache miss, Studio and the CLI send cleaned resume text to the configured gateway. For PDFs and image uploads, the request also includes JPEG images of nonblank pages among the first 12 pages or frames. These can include photos, signatures and other details absent from the text. Each image is limited to 2,000 pixels on its longest side and 512 KiB. If the gateway returns HTTP 400, 415 or 422, extraction retries with text alone. Verification and cached evidence still use text from the full document. Existing cache entries remain valid.
+
+On Windows, the default application data directory is `%LOCALAPPDATA%\Coforge\ResumeStudio`. Studio stores uploads and results under `output\studio`, with a default result retention of 24 hours. Share `.env.example` with the source and keep `.env`, local Python environments, and resume data private.
 
 ## Verify
 

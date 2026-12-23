@@ -24,6 +24,7 @@ from resume_automation.compat.table.overviews import sections
 from resume_automation.compat.table.presentation import display_duration, resume_filename
 from resume_automation.compat.table.schema import CoforgeResumeSchema
 from resume_automation.compat.table.template_engine import populate_coforge_document
+from resume_automation.core.extractor import request_json
 from resume_automation.core.pipeline import _legacy_graph, build_graph, verify
 from resume_automation.paths import MASTER_TEMPLATE as MASTER
 from resume_automation.paths import resolve_input_path
@@ -48,6 +49,42 @@ def router_json(data):
 
 
 class PipelineTests(unittest.TestCase):
+    @patch.dict(os.environ, {"API_KEY": "test-key"})
+    @patch("resume_automation.core.gateway.requests.post")
+    def test_vision_payload_and_text_inputs(self, post):
+        response = post.return_value
+        response.status_code = 200
+        response.is_redirect = False
+        response.json.return_value = {"choices": [{"message": {"content": "{}"}}]}
+        self.assertEqual(request_json(("Taylor Example", [b"abc", b"def"])), "{}")
+        self.assertEqual(post.call_args.kwargs["json"]["messages"][1], {
+            "role": "user", "content": [
+                {"type": "text", "text": "Taylor Example"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,YWJj", "detail": "high"}},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,ZGVm", "detail": "high"}},
+            ],
+        })
+        for source in ("Taylor Example", ("Taylor Example", [])):
+            request_json(source)
+            self.assertEqual(post.call_args.kwargs["json"]["messages"][1]["content"], "Taylor Example")
+        self.assertEqual(post.call_count, 3)
+
+    @patch.dict(os.environ, {"API_KEY": "test-key"})
+    @patch("resume_automation.core.gateway.requests.post")
+    def test_vision_rejection_retries_once_as_text(self, post):
+        success = Mock(status_code=200, is_redirect=False)
+        success.json.return_value = {"choices": [{"message": {"content": "{}"}}]}
+        for status in (400, 415, 422):
+            with self.subTest(status=status):
+                post.reset_mock()
+                post.side_effect = [Mock(status_code=status), success]
+                self.assertEqual(request_json(("Taylor Example", [b"abc"])), "{}")
+                first, retry = [call.kwargs["json"] for call in post.call_args_list]
+                self.assertIsInstance(first["messages"][1]["content"], list)
+                self.assertEqual(retry["messages"][1]["content"], "Taylor Example")
+                self.assertEqual(first["response_format"], retry["response_format"])
+                self.assertEqual(first["messages"][0], retry["messages"][0])
+
     def test_template_one_package_matches_pre_registry_output(self):
         # Hash every uncompressed part of the pre-refactor DOCX (including media
         # and relationships). ZIP compression can differ between platforms.

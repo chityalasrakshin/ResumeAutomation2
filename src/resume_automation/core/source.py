@@ -35,15 +35,17 @@ class Positioned:
     page: int
 
 
+def textbox_paragraphs(element):
+    # Word often serializes a drawing twice, in Choice and VML Fallback.
+    boxes = element.xpath(".//w:txbxContent[not(ancestor::*[local-name()='Fallback'])]//w:p")
+    return boxes or element.xpath(".//w:txbxContent//w:p")
+
+
 def word_evidence(doc, lines):
     items = []
 
     def paragraphs(p, ref):
-        # Word often serializes a drawing twice, in Choice and VML Fallback.
-        boxes = p._p.xpath(".//w:txbxContent[not(ancestor::*[local-name()='Fallback'])]//w:p")
-        if not boxes:
-            boxes = p._p.xpath(".//w:txbxContent//w:p")
-        for i, box in enumerate(boxes):
+        for i, box in enumerate(textbox_paragraphs(p._p)):
             paragraphs(Paragraph(box, p._parent), f"{ref}/textbox/{i + 1}")
         style = p.style.name if p.style is not None else ""
         bold = [r.bold for r in p.runs if r.text.strip()]
@@ -69,7 +71,8 @@ def word_evidence(doc, lines):
                 for row in block.rows:
                     values = [""] * row.grid_cols_before
                     for cell in row._tr.tc_lst:
-                        ps = ["".join(p.xpath(".//w:t/text()")) for p in cell.xpath(".//w:p")]
+                        ps = [Paragraph(p, container).text for p in cell.xpath(".//w:p[not(ancestor::w:txbxContent)]")]
+                        ps.extend(Paragraph(p, container).text for p in textbox_paragraphs(cell))
                         values.append("\n".join(filter(None, ps)))
                         values.extend([""] * (cell.grid_span - 1))
                     rows.append(values + [""] * row.grid_cols_after)

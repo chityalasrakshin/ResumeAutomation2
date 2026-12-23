@@ -46,7 +46,10 @@ def facts(name):
 class Gateway(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        source = payload["messages"][-1]["content"].casefold()
+        source = payload["messages"][-1]["content"]
+        if isinstance(source, list):
+            source = "\n".join(part["text"] for part in source if part["type"] == "text")
+        source = source.casefold()
         name = next((n for n in NAMES if n.casefold().replace(" ", "") in source.replace(" ", "")), None)
         if not name:
             self.send_error(422)

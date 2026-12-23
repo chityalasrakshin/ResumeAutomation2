@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from html import unescape
 from pathlib import Path
@@ -79,6 +79,7 @@ class SourceDocument:
     pdf_text: str = ""
     tables: tuple[Section, ...] = ()
     project_text: str = ""
+    page_images: list[bytes] = field(default_factory=list, repr=False)
 
 
 @lru_cache(maxsize=1)

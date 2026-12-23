@@ -40,7 +40,11 @@ def cached_resume(suffix, content, extractor=None):
             return Resume.model_validate_json(row[0]), json.loads(row[1])
         source = load_source(suffix.lower(), content, preserve_layout=True)
         source.text = clean_text(source.text)
-        resume = from_extractor(extractor(source)) if extractor else request_resume(source.text)
+        if extractor:
+            resume = from_extractor(extractor(source))
+        else:
+            evidence = (source.text, source.page_images) if source.page_images else source.text
+            resume = request_resume(evidence)
         issues = [*source.warnings, *verify_resume(resume, source.text, source.tables)]
         db.execute(
             "INSERT INTO extraction VALUES (?, ?, ?)",

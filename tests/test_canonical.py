@@ -6,12 +6,14 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import pypdfium2 as pdfium
 from docx import Document
+from PIL import Image
 
-from resume_automation.core.cache import cached_resume, save_review
+from resume_automation.core.cache import cached_resume, save_review, transaction
 from resume_automation.core.cleaning import clean_text
 from resume_automation.core.schema import Project, Resume
-from resume_automation.core.sources import load_source
+from resume_automation.core.sources import MAX_VISION_BYTES, MAX_VISION_EDGE, load_source
 from resume_automation.core.validation import verify_resume
 from resume_automation.studio.conversion import render_document
 
@@ -39,6 +41,77 @@ def resume(**fields):
 class CanonicalTests(TestCase):
     def setUp(self):
         isolate_cache(self)
+
+    def test_native_pdf_images_skip_blank_page_and_cache_only_text(self):
+        original = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
+        upload = BytesIO()
+        with pdfium.PdfDocument(original) as pdf:
+            count = len(pdf)
+            pdf.new_page(612, 792)
+            pdf.save(upload)
+        content = upload.getvalue()
+        with patch("resume_automation.core.sources.ocr") as recognize, patch(
+            "resume_automation.core.cache.request_resume", return_value=resume()
+        ) as extract:
+            cached_resume(".pdf", content)
+            cached_resume(".pdf", content)
+            recognize.assert_not_called()
+            extract.assert_called_once()
+        text, images = extract.call_args.args[0]
+        self.assertEqual(len(images), count)
+        self.assertEqual(text, clean_text(load_source(".pdf", original, preserve_layout=True).text))
+        with transaction(sha256(content).hexdigest()) as db:
+            self.assertEqual(db.execute("SELECT evidence FROM extraction").fetchone(), (text,))
+
+    def test_vision_cap_keeps_ocr_from_remaining_frames_and_pages(self):
+        sheet = Image.new("RGB", (2100, 300), "white")
+        sheet.paste("black", (5, 10, 80, 16))
+        for suffix, fmt in ((".tiff", "TIFF"), (".pdf", "PDF")):
+            upload = BytesIO()
+            sheet.save(upload, fmt, save_all=True, append_images=[sheet])
+            with self.subTest(fmt=fmt), patch("resume_automation.core.sources.MAX_VISION_PAGES", 1), patch(
+                "resume_automation.core.sources.ocr", side_effect=["First page", "Second page"]
+            ):
+                source = load_source(suffix, upload.getvalue(), preserve_layout=True)
+                self.assertIn("Second page", source.text)
+                self.assertEqual(len(source.page_images), 1)
+                self.assertLessEqual(len(source.page_images[0]), MAX_VISION_BYTES)
+                with Image.open(BytesIO(source.page_images[0])) as image:
+                    self.assertEqual(image.format, "JPEG")
+                    self.assertLessEqual(max(image.size), MAX_VISION_EDGE)
+
+    def test_word_running_stories_and_independent_columns(self):
+        doc = Document()
+        doc.sections[0].header.paragraphs[0].text = "Taylor Example"
+        doc.sections[0].footer.paragraphs[0].text = "Confidential copy"
+        doc.sections[0].footer.add_paragraph("Certifications")
+        doc.sections[0].footer.add_paragraph("Internal use only")
+        doc.add_paragraph("Summary")
+        doc.add_paragraph("Built databases.")
+        table = doc.add_table(rows=0, cols=2)
+        for left, right in [("Certifications", "Education"), ("AWS", "BSc"), ("Azure", "MSc")]:
+            a, b = table.add_row().cells
+            a.text, b.text = left, right
+        doc.add_paragraph("Skills")
+        table = doc.add_table(rows=0, cols=3)
+        for values in [("Programming Languages", "Databases", "Tools"), ("Python", "Oracle", "Git")]:
+            for cell, value in zip(table.add_row().cells, values):
+                cell.text = value
+        upload = BytesIO()
+        doc.save(upload)
+        source = load_source(".docx", upload.getvalue(), preserve_layout=True)
+        self.assertEqual(source.page_images, [])
+        text = clean_text(source.text)
+        self.assertIn("[Header] Taylor Example", text)
+        self.assertIn("[Footer] Confidential copy", text)
+        self.assertIn("Certifications\nAWS\nAzure\nEducation\nBSc\nMSc", text)
+        self.assertIn("Programming Languages | Python\nDatabases | Oracle\nTools | Git", text)
+        data = resume(candidate_name="")
+        verify_resume(data, text, source.tables)
+        self.assertEqual(data.candidate_name, "Taylor Example")
+        self.assertEqual(data.summary, ["Built databases."])
+        self.assertEqual(data.certifications, ["AWS", "Azure"])
+        self.assertEqual(data.education, ["BSc", "MSc"])
 
     def test_sparse_canonical_projects_and_pagination(self):
         from resume_automation.templates.registry import get_template

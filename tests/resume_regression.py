@@ -425,12 +425,13 @@ def main():
     os.environ["RESUME_CACHE_DIR"] = str(args.run / "cache")
     load_dotenv()
 
-    def gateway(text):
+    def gateway(source):
         if args.responses:
+            text = source[0] if isinstance(source, tuple) else source
             return (args.responses / (sha256(text.encode()).hexdigest() + ".response")).read_text(
                 encoding="utf8"
             )
-        return request_json(text)
+        return request_json(source)
 
     report = []
     for day, count in [("1512", 5), ("1612", 3)]:

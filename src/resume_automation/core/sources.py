@@ -11,7 +11,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from lxml import etree, html
-from PIL import Image
+from PIL import Image, ImageOps
 
 from resume_automation.compat.table.studio.sources import has_large_image
 from resume_automation.compat.universal.extraction import (
@@ -30,12 +30,35 @@ from resume_automation.core.evidence.section_evidence import (
     include_profile_introduction,
     section_heading,
 )
+from resume_automation.core.evidence.skill_lists import is_skill_heading, skill_columns
 from resume_automation.core.ocr import MAX_PIXELS, ocr
 from resume_automation.core.office import writer_export
+from resume_automation.core.scan_engine import uniform_image
 from resume_automation.core.settings import TEXT_FORMATS, WRITER_FORMATS
+from resume_automation.core.source import textbox_paragraphs
 
 MAX_PAGES = 60
 MAX_CHARS = 120_000
+MAX_VISION_PAGES = 12
+MAX_VISION_EDGE = 2000
+MAX_VISION_BYTES = 512 * 1024  # Per page, at most 8 MiB total after base64.
+
+
+def vision_jpeg(image):
+    page = ImageOps.exif_transpose(image)
+    page.thumbnail((MAX_VISION_EDGE, MAX_VISION_EDGE))
+    if "A" in page.getbands() or "transparency" in page.info:
+        rgba = page.convert("RGBA")
+        page = Image.new("RGB", rgba.size, "white")
+        page.paste(rgba, mask=rgba.getchannel("A"))
+    else:
+        page = page.convert("RGB")
+    while True:
+        output = BytesIO()
+        page.save(output, "JPEG", quality=85)
+        if output.tell() <= MAX_VISION_BYTES:
+            return output.getvalue()
+        page.thumbnail((max(1, page.width * 3 // 4), max(1, page.height * 3 // 4)))
 
 
 _PROJECT_TITLES = {"project", "project name", "project title", "name of the project"}
@@ -63,8 +86,24 @@ def _word_field(label, value):
 def word_table_lines(table):
     section = ""
     columns = []
-    for index, row in enumerate(table.rows):
-        cells = ["\n".join(word_lines(_Cell(cell, table), preserve_layout=True)).strip() for cell in row._tr.tc_lst]
+    rows = [
+        ["\n".join(word_lines(_Cell(cell, table), preserve_layout=True)).strip() for cell in row._tr.tc_lst]
+        for row in table.rows
+    ]
+    if rows and len(rows[0]) > 1 and all(len(row) == len(rows[0]) for row in rows):
+        # Side-by-side sections can span many rows or share one tall row.
+        headings = [cell.partition("\n")[0].rstrip(" :") for cell in rows[0]]
+        if all(section_heading(h) for h in headings):
+            for column in zip(*rows):
+                yield from filter(None, column)
+            return
+        if len(rows) > 1 and all("\n" not in c for c in rows[0]) and skill_columns(" | ".join(headings)):
+            for row in rows[1:]:
+                for label, value in zip(headings, row):
+                    if value:
+                        yield from _word_field(label, value)
+            return
+    for index, cells in enumerate(rows):
         if index == 0:
             labels = [value.strip(" :").casefold() for value in cells]
             if _PROJECT_TITLES.intersection(labels) and not field_pairs(cells) and any(
@@ -87,6 +126,11 @@ def word_table_lines(table):
         elif len(cells) > 2 and (pairs := field_pairs(cells)):
             for label, value in pairs:
                 yield from _word_field(label, value)
+        elif len(cells) >= 4 and len(cells) % 2 == 0 and all(
+            is_skill_heading(c.rstrip(" :")) for c in cells[::2]
+        ):
+            for label, value in zip(cells[::2], cells[1::2]):
+                yield from _word_field(label.rstrip(" :"), value)
         elif section == EDUCATION and len(cells) > 1:
             yield " | ".join(line.strip() for cell in cells for line in cell.splitlines() if line.strip())
         else:
@@ -160,12 +204,21 @@ def read_word(content, capture=None, *, preserve_layout=False):
         for image_id in images:
             with Image.open(BytesIO(doc.part.related_parts[image_id].blob)) as image:
                 lines.append(ocr(image))
-    stories = [
-        rel.target_part.element for rel in doc.part.rels.values() if rel.reltype in (RT.HEADER, RT.FOOTER)
-    ]
-    paragraphs = [p for story in stories for p in story.xpath(".//w:p")]
-    paragraphs.extend(doc.element.body.xpath(".//w:txbxContent//w:p"))
-    extra = ["".join(p.xpath(".//w:t/text()")).strip() for p in paragraphs]
+    extra = []
+
+    def add_story(nodes, tag):
+        for node in nodes:
+            for line in Paragraph(node, doc).text.splitlines():
+                if value := line.strip():
+                    extra.append(f"[{tag}] {value}" if preserve_layout else value)
+
+    for rel in doc.part.rels.values():
+        if rel.reltype in (RT.HEADER, RT.FOOTER):
+            story = rel.target_part.element
+            tag = "Header" if rel.reltype == RT.HEADER else "Footer"
+            add_story(story.xpath(".//w:p[not(ancestor::w:txbxContent)]"), tag)
+            add_story(textbox_paragraphs(story), tag + " textbox")
+    add_story(textbox_paragraphs(doc.element.body), "Textbox")
     warnings = ["Review embedded graphics."] if doc.element.body.xpath(".//w:drawing | .//w:pict") else []
     if capture:
         capture(doc, lines)
@@ -179,6 +232,7 @@ def read_word(content, capture=None, *, preserve_layout=False):
 
 def read_pdf(content, capture=None, *, preserve_layout=False):
     pages = []
+    page_images = []
     scanned = False
     with pdfium.PdfDocument(content) as document:
         if len(document) > MAX_PAGES:
@@ -192,15 +246,21 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                     text_page.close()
                 width, height = page.get_size()
                 use_ocr = len(text) < 32 or (len(text) < 500 and has_large_image(page, width * height))
-                if use_ocr:
-                    if min(width, height) <= 0 or width * height * 4 > MAX_PIXELS:
+                vision = preserve_layout and len(pages) < MAX_VISION_PAGES
+                if use_ocr or vision:
+                    if min(width, height) <= 0 or (use_ocr and width * height * 4 > MAX_PIXELS):
                         raise BatchError("A PDF page exceeds the rendering limit.")
-                    bitmap = page.render(scale=2)
+                    # Reuse the existing 144 DPI OCR raster without reducing OCR resolution.
+                    scale = 2 if use_ocr else min(2, MAX_VISION_EDGE / max(width, height))
+                    bitmap = page.render(scale=scale)
                     try:
                         image = bitmap.to_pil()
                         # Word exports can end with a blank page. Only start the OCR
                         # model when at least one channel contains visible variation.
-                        use_ocr = any(low != high for low, high in image.getextrema())
+                        visible = not uniform_image(image)
+                        if vision and visible:
+                            page_images.append(vision_jpeg(image))
+                        use_ocr = use_ocr and visible
                         if use_ocr:
                             text = ocr(image) or text
                             scanned = True
@@ -220,6 +280,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
         ["Review text recognized from scans."] if scanned else [],
         # Preserve role headers that the narrative reader might join to a preceding bullet.
         project_text="" if preserve_layout else "\n\n".join(pages),
+        page_images=page_images,
     )
 
 
@@ -252,10 +313,14 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserv
                 if frame_count > MAX_PAGES:
                     raise BatchError(f"Images can contain at most {MAX_PAGES} frames.")
                 frames = []
+                page_images = []
                 for index in range(frame_count):
                     image.seek(index)
                     frames.append(ocr(image))
-            source = SourceDocument("\n\n".join(frames), ["Review text recognized from scans."])
+                    if index < MAX_VISION_PAGES and not uniform_image(image):
+                        page_images.append(vision_jpeg(image))
+            source = SourceDocument("\n\n".join(frames), ["Review text recognized from scans."],
+                                    page_images=page_images)
     except BatchError:
         raise
     except Exception as exc:

@@ -1,5 +1,6 @@
 """Coforge gateway configuration, request contracts, retries, and caption requests."""
 
+import base64
 import json
 import logging
 import os
@@ -78,11 +79,19 @@ class CustomLLM(LLM):
         return "coforge-ai-studio"
 
     def _call(self, prompt: str, stop=None, **kwargs) -> str:
+        images = kwargs.get("page_images")
+        user_content = prompt
+        if images:
+            user_content = [{"type": "text", "text": prompt}]
+            for image in images:
+                mime = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+                url = f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"
+                user_content.append({"type": "image_url", "image_url": {"url": url, "detail": "high"}})
         payload = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": kwargs.get("system", EXTRACTION_INSTRUCTIONS)},
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": user_content},
             ],
             "response_format": {
                 "type": "json_schema",
@@ -102,7 +111,10 @@ class CustomLLM(LLM):
             payload["stop"] = stop
         active_key = self.api_key
         fallback = self.fallback_api_key
-        for attempt in range(6):
+        format_retries = 0
+        for index in range(7):
+            # Six normal attempts plus at most one retry without images.
+            attempt = index - format_retries
             try:
                 response = requests.post(
                     self.endpoint_url,
@@ -115,6 +127,10 @@ class CustomLLM(LLM):
                 if attempt >= 2:
                     raise
                 time.sleep(2**attempt)
+                continue
+            if images and not format_retries and response.status_code in (400, 415, 422):
+                format_retries = 1
+                payload = {**payload, "messages": [payload["messages"][0], {"role": "user", "content": prompt}]}
                 continue
             if response.status_code in (401, 403, 429):
                 label = "API_KEY" if active_key is self.api_key else "FALLBACK_API_KEY"

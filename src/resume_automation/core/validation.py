@@ -15,7 +15,7 @@ from resume_automation.compat.universal.mapping import (
     SUMMARY,
 )
 from resume_automation.compat.universal.schema import ProjectBlock, split_skills
-from resume_automation.core.cleaning import HEADINGS, clean_text, normalize_bullet
+from resume_automation.core.cleaning import HEADINGS, clean_text, normalize_bullet, split_word_stories
 from resume_automation.core.evidence.overviews import match_sections, sections
 from resume_automation.core.evidence.section_evidence import (
     QUALIFICATIONS,
@@ -848,6 +848,7 @@ def verify_resume(resume, text, tables=()):
     text = join_date_wraps(text)
     # A wrapped client list is part of the dated role header.
     text = re.sub(r"\(clients?\s*:[^)]+\)", lambda m: " ".join(m[0].split()), text, flags=re.I)
+    headers, footers, text = split_word_stories(text)
     group_client_assignments(resume.projects, text)
     excluded, has_profile = recover_sections(resume, text)
     recover_assignments(resume, text)
@@ -859,15 +860,16 @@ def verify_resume(resume, text, tables=()):
     source_tokens = " ".join(re.findall(r"[\w+#]+", source_words.casefold()))
     for field in ("summary", "certifications", "education", "achievements", "languages", "additional_info"):
         setattr(resume, field, grounded(getattr(resume, field), source_tokens, issues, field))
-    if resume.candidate_name and not supported(resume.candidate_name, source_words):
+    identity_text = " ".join([*headers, *footers, source_words])
+    if resume.candidate_name and not supported(resume.candidate_name, identity_text):
         resume.candidate_name = ""
         issues.append("Review the candidate name.")
     for field in ("email", "phone", "total_experience"):
         value = getattr(resume, field)
-        if value and not supported(value, source_words):
+        if value and not supported(value, identity_text):
             setattr(resume, field, "" if field == "total_experience" else None)
             issues.append(f"Removed unsupported {field}.")
-    fallback_name = text.splitlines()[0] if text else ""
+    fallback_name = headers[0] if headers else text.partition("\n")[0]
     if (
         not resume.candidate_name
         and re.fullmatch(r"[^\d:|@\[\]]{2,65}", fallback_name)

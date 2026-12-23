@@ -21,6 +21,7 @@ from resume_automation.compat.universal.mapping import (
     valid_name,
 )
 from resume_automation.compat.universal.schema import CoforgeResumeSchema, ProjectBlock
+from resume_automation.core.cleaning import split_word_stories
 from resume_automation.core.evidence.overviews import WORK_ITEMS
 from resume_automation.core.evidence.project_metadata import reconcile_summary_roles
 from resume_automation.core.evidence.section_evidence import (
@@ -79,6 +80,8 @@ def numbered_client_fields(header):
 
 def source_resume(text, *, inventory=None):
     """Read explicit sections, fields and dated role headers from the source."""
+    headers, _, text = split_word_stories(text)
+    text = "\n".join([*headers, text])
     resume = CoforgeResumeSchema(full_name="", projects=[], technical_skills={}, certifications=[], profile_summary=[])
     sections = {SUMMARY: resume.profile_summary, AWARDS: resume.achievements,
                 CERTS: resume.certifications, EDUCATION: resume.education}
