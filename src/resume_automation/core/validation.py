@@ -17,6 +17,7 @@ from resume_automation.compat.universal.mapping import (
 from resume_automation.compat.universal.schema import ProjectBlock
 from resume_automation.core.cleaning import (
     HEADINGS,
+    PAGE,
     clean_text,
     join_ordinals,
     normalize_bullet,
@@ -26,6 +27,8 @@ from resume_automation.core.evidence.overviews import match_sections, sections
 from resume_automation.core.evidence.section_evidence import (
     ADMIN,
     QUALIFICATIONS,
+    ends_qualification_or_profile,
+    explicit_sections,
     private_line,
     section_boundary,
     section_heading,
@@ -554,7 +557,7 @@ def public_evidence(text):
             continue
         if section_heading(label) or QUALIFICATIONS.fullmatch(label) or line.startswith("["):
             private = False
-        if not private and not re.search(r"\b\d{10}\b", line):
+        if not private and not PAGE.fullmatch(line.strip()) and not re.search(r"\b\d{10}\b", line):
             lines.append(line)
     return "\n".join(lines)
 
@@ -571,10 +574,10 @@ def recover_sections(resume, text):
     collected = defaultdict(list)
     banner = []
     combined_rows = set()
+    column_fields = None
     in_banner = True
     active = ""
     experience = False
-    outside = []
     pending = []
 
     def flush():
@@ -600,11 +603,16 @@ def recover_sections(resume, text):
             heading = JOBS
         if label.casefold() == "languages known":
             heading = "languages known"
-        combined = QUALIFICATIONS.fullmatch(line.strip("| :"))
+        cells = line.strip("| :").split("|")
+        columns = tuple(fields.get(section_heading(cell)) for cell in cells) if len(cells) == 2 else ()
+        labeled_columns = set(columns) == {"education", "certifications"}
+        combined = labeled_columns or QUALIFICATIONS.fullmatch(line.strip("| :"))
         boundary = (
             heading
             or combined
             or section_boundary(raw, label)
+            or (active in {"summary", "certifications", "education", "combined"}
+                and ends_qualification_or_profile(raw, label))
             or is_skill_heading(label)
             or (active not in {"education", "combined"} and dates(line))
             or re.search(r"\(clients?\s*:", line, re.I)
@@ -630,6 +638,9 @@ def recover_sections(resume, text):
             if experience and heading == AWARDS:
                 active = ""
             if combined:
+                column_fields = columns if labeled_columns else None
+                collected.setdefault("education", [])
+                collected.setdefault("certifications", [])
                 active = "combined"
                 continue
             if not active:
@@ -637,8 +648,6 @@ def recover_sections(resume, text):
             collected.setdefault(active, [])
             line = detail
         if not active or not line:
-            if line and not active:
-                outside.append(line)
             continue
         if active != "summary":
             line = re.sub(r"^\d+[.)]\s+", "", line)
@@ -649,10 +658,10 @@ def recover_sections(resume, text):
             if sep:
                 if left.strip() and right.strip():
                     combined_rows.add(section_tokens(line))
-                for field, cell in (("education", left), ("certifications", right)):
+                for field, cell in zip(column_fields or ("education", "certifications"), (left, right)):
                     if cell.strip() and not private_line(cell):
                         cell = normalize_bullet(cell).removeprefix("- ")
-                        if re.search(r"\b(?:certifi(?:ed|cate|cation)|ISTQB)\b", cell, re.I):
+                        if not column_fields and re.search(r"\b(?:certifi(?:ed|cate|cation)|ISTQB)\b", cell, re.I):
                             field = "certifications"
                         collected[field].append(cell)
             continue
@@ -667,18 +676,15 @@ def recover_sections(resume, text):
     for field in (*fields.values(), "additional_info"):
         values = getattr(resume, field)
         cleaned = []
-        scoped = field in {"summary", "certifications"} and field in collected
+        scoped = field in {"summary", "certifications", "education"} and field in collected
         local = section_tokens(" ".join(collected.get(field, [])))
-        elsewhere = section_tokens(" ".join([
-            *outside, *banner, *(v for name, rows in collected.items() if name != field for v in rows)
-        ]))
         for value in values:
             lines = [part for part in value.splitlines() if not private_line(part)]
             value = "\n".join(lines).strip("| ")
             token = section_tokens(value)
             if not token or token in combined_rows:
                 continue
-            if scoped and not supported(token, local) and supported(token, elsewhere):
+            if scoped and not grounded([value], local, [], field):
                 continue
             cleaned.append(value)
         values[:] = cleaned
@@ -694,12 +700,20 @@ def recover_sections(resume, text):
             token = section_tokens(value)
             if not token or token in claimed or supported(token, section_tokens(" ".join(values))):
                 continue
-            if (field == "summary" or "|" in value) and any(
+            if field == "summary":
+                # A quoted fragment cannot stand in for the rest of this paragraph.
+                fragments = [v for v in values if supported(section_tokens(v), token)]
+                if fragments:
+                    index = values.index(fragments[0])
+                    values[:] = [v for v in values if v not in fragments]
+                    values.insert(index, value)
+                    continue
+            if "|" in value and any(
                 supported(section_tokens(v), token) and supported(section_tokens(v), evidence) for v in values
             ):
                 continue
             values.append(value)
-    if not resume.certifications:
+    if not resume.certifications and "certifications" not in collected:
         for match in re.finditer(r"\bCertified in ([^.\n]{3,140})\.", text, re.I):
             items = re.split(r",\s*(?:and )?|\s+and\s+", match[1])
             if len(items) >= 2 and all(0 < len(v.split()) <= 5 for v in items):
@@ -1455,6 +1469,10 @@ def verify_edits(resume, text, baseline, flags):
             rows = value if field == "summary" else [value]
             if not rows or any(private_line(v) or section_heading(v) for v in rows):
                 raise ValueError("Invalid repaired content.")
+            if field == "summary":
+                profile = explicit_sections(body).get(SUMMARY)
+                if profile is not None and grounded(rows, section_tokens(" ".join(profile)), [], field) != rows:
+                    raise ValueError("Unsupported repaired summary.")
             if grounded(rows, tokens, [], field) != rows or any(not supported(section_tokens(v), tokens) for v in rows):
                 raise ValueError("Unsupported repaired content.")
         setattr(original, field, value)

@@ -290,6 +290,30 @@ class CanonicalTests(TestCase):
                 self.assertEqual(data.summary, ["Built APIs."])
                 self.assertEqual(data.certifications, ["ISTQB"])
 
+    def test_source_assignment_in_both_modes_and_after_summary_repair(self):
+        text = ("Taylor Example\nProfile: Built services.\nPage 2 of 3\nLed releases.\n"
+                "Skill Sets / Methods:\n- Tested systems.\nCertifications: Level One\n"
+                "- Level Two\nProjects Undertaken:\nBuilt a portal.\n"
+                "Education\n- Graduate Diploma\nProfessional Development:\n- Attended conference.")
+        for sections_only in (False, True):
+            with self.subTest(sections_only=sections_only):
+                data = resume(summary=["Built services.", "Tested systems."],
+                              certifications=["Projects Undertaken:", "Built a portal."],
+                              education=["Graduate Diploma", "Attended conference."])
+                verify_resume(data, text, sections_only=sections_only)
+                self.assertEqual(data.summary, ["Built services. Led releases."])
+                self.assertEqual(data.certifications, ["Level One", "Level Two"])
+                self.assertEqual(data.education, ["Graduate Diploma"])
+                patched = data.model_copy(update={"summary": ["Tested systems."]})
+                with self.assertRaisesRegex(ValueError, "Unsupported repaired"):
+                    verify_resume(patched, text, baseline=data, flags=["Review summary: missing."])
+
+    def test_labeled_columns_keep_their_source_assignment(self):
+        data = resume(education=["Level One"], certifications=["Graduate Diploma"])
+        verify_resume(data, "Taylor Example\nCertifications | Education\nLevel One | Graduate Diploma")
+        self.assertEqual(data.education, ["Graduate Diploma"])
+        self.assertEqual(data.certifications, ["Level One"])
+
     def test_qualification_columns_noise_and_duplicate_rows(self):
         noise = [
             "Availability: Now",
@@ -800,11 +824,11 @@ class CanonicalTests(TestCase):
         self.assertEqual([c.responsibilities for c in ledger.sub_projects],
                          [["Checked loan requests."], ["Checked claim requests."]])
 
-    def test_grounded_summary_and_description_take_precedence(self):
+    def test_complete_summary_and_grounded_description(self):
         data = resume(summary=["Built services."], projects=[Project(title="Ledger", description="Tracks balances.")])
         verify_resume(data, "Taylor Example\nSummary\nBuilt services. More information.\n"
                       "Project: Ledger\nProject Overview: Tracks balances. More details.")
-        self.assertEqual(data.summary, ["Built services."])
+        self.assertEqual(data.summary, ["Built services. More information."])
         self.assertEqual(data.projects[0].description, "Tracks balances.")
 
     @patch("resume_automation.core.extractor.configured_llm")

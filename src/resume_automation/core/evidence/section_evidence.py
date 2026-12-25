@@ -79,6 +79,16 @@ def private_line(raw):
     )
 
 
+def ends_qualification_or_profile(raw, label):
+    """Recognize adjacent headings, including qualified labels with no output field."""
+    if raw.lstrip().startswith(("# ", "##")):
+        return True
+    parts = label.split("/")
+    return any(re.fullmatch(r"(?:technical )?skill sets?|projects? undertaken", part.strip(), re.I)
+               or (len(parts) > 1 and (section_heading(part) or _OTHER.fullmatch(part.strip())))
+               for part in parts)
+
+
 def section_boundary(raw, label):
     return bool(
         private_line(raw)
@@ -194,15 +204,18 @@ def explicit_sections(text):
     active = ""
     for raw in text.splitlines():
         line = raw.strip().strip("#| ").replace("**", "").strip()
-        label, *values = re.split(r"[:|]", line, maxsplit=1)
+        if PAGE.fullmatch(line):
+            continue
+        label, detail = section_parts(line)
         heading = section_heading(label)
         if heading in (SUMMARY, CERTS, AWARDS, EDUCATION):
             active = heading
             result.setdefault(active, [])
             if active == SUMMARY and result[active]:
                 result[active].append("")
-            line = values[0].strip() if values else ""
+            line = detail
         elif (heading or section_boundary(raw, label.strip())
+              or (active in (SUMMARY, CERTS, EDUCATION) and ends_qualification_or_profile(raw, label))
               or (active == SUMMARY and is_skill_heading(label.strip()))
               or (raw.lstrip().startswith("#") and not (active == EDUCATION and re.match(r"^\s*#\d+\s", raw)))):
             active = ""
