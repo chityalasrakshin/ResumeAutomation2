@@ -7,11 +7,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from requests import HTTPError
+from requests import HTTPError, Response
 
 from resume_automation.core.cache import cached_resume
 from resume_automation.core.cleaning import clean_text
+from resume_automation.core.errors import BatchError
 from resume_automation.core.extractor import request_json, request_repair
+from resume_automation.core.gateway import GatewayQuotaError, configured_llm
 from resume_automation.core.schema import Assignment, Project, Resume
 from resume_automation.core.sources import strip_running_stories
 from resume_automation.core.validation import (
@@ -222,6 +224,51 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(project.client, "ABC")
         self.assertEqual([c.title for c in project.sub_projects], ["Example Billing (EB)", "Example Ledger (EL)"])
         self.assertIn("Tested systems.", project.responsibilities)
+
+
+@patch.dict(os.environ, API_KEY="primary", FALLBACK_API_KEY="backup", RESUME_STRICT_PRIMARY="off")
+class GatewayRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.post = self.enterContext(patch("resume_automation.core.gateway.requests.post"))
+        self.enterContext(patch("resume_automation.core.gateway.time.sleep"))
+
+    @staticmethod
+    def response(status, code=""):
+        response = Response()
+        response.status_code = status
+        body = {"detail": {"error": code}} if status != 200 else {"choices": [{"message": {"content": "ok"}}]}
+        response._content = json.dumps(body).encode()
+        return response
+
+    def test_primary_recovery(self):
+        for failures, keys in [
+            ([401], ["primary", "primary"]),
+            ([401, 401], ["primary", "primary", "backup"]),
+            ([429, 401], ["primary", "backup", "primary"]),
+            ([401, 401, 401], ["primary", "primary", "backup", "primary"]),
+        ]:
+            with self.subTest(failures=failures):
+                self.post.reset_mock()
+                self.post.side_effect = [self.response(status) for status in [*failures, 200]]
+                self.assertEqual(configured_llm().invoke("test"), "ok")
+                self.assertEqual([call.kwargs["headers"]["X-API-KEY"] for call in self.post.call_args_list], keys)
+
+    def test_backup_rejection_preserves_quota(self):
+        self.post.side_effect = [self.response(429, "quota_exceeded"), self.response(401)]
+        with self.assertRaises(GatewayQuotaError) as caught:
+            configured_llm().invoke("test")
+        self.assertEqual(caught.exception.response.status_code, 429)
+
+    def test_expiration_requires_confirmation(self):
+        self.post.return_value = self.response(401)
+        with self.assertRaises(HTTPError):
+            configured_llm().invoke("test")
+        self.assertEqual(self.post.call_count, 4)
+        self.post.reset_mock()
+        self.post.return_value = self.response(401, "api_key_expired")
+        with self.assertRaisesRegex(BatchError, "expiration"):
+            configured_llm().invoke("test")
+        self.assertEqual(self.post.call_count, 2)
 
 
 class GatewayRegressionTests(unittest.TestCase):

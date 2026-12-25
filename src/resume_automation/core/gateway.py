@@ -69,6 +69,25 @@ class GatewayQuotaError(requests.HTTPError):
     """The gateway's spending allowance is exhausted."""
 
 
+_EXPIRED_CODES = {"api_key_expired", "expired_api_key"}
+
+
+def gateway_error_code(response):
+    """Read machine-readable errors without logging gateway bodies or credentials."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    detail = body.get("detail", body)
+    if isinstance(detail, dict):
+        detail = detail.get("error") or detail.get("code")
+    if isinstance(detail, dict):
+        detail = detail.get("code")
+    return detail.lower() if isinstance(detail, str) else ""
+
+
 class CustomLLM(LLM):
     model: str
     endpoint_url: str
@@ -120,6 +139,11 @@ class CustomLLM(LLM):
         single_attempt = kwargs.get("single_attempt", False)
         primary_only = strict_primary() or single_attempt or kwargs.get("schema_name") == "RepairPatch"
         fallback = None if primary_only else self.fallback_api_key
+        if fallback == self.api_key:
+            fallback = None
+        primary_failure = None
+        primary_code = ""
+        retried_auth = False
         for index in range(1 if single_attempt else 7):
             # Six normal attempts plus at most one retry without images.
             attempt = index - format_retries
@@ -137,32 +161,43 @@ class CustomLLM(LLM):
                     raise
                 time.sleep(2**attempt)
                 continue
-            if response.status_code == 429:
-                try:
-                    detail = response.json().get("detail")
-                except (ValueError, AttributeError):
-                    detail = None
-                if isinstance(detail, dict) and detail.get("error") == "quota_exceeded":
-                    if fallback is not None and attempt < 5:
-                        logging.getLogger(__name__).warning("Primary gateway quota exhausted, trying configured fallback")
-                        active_key, fallback = fallback, None
-                        continue
-                    raise GatewayQuotaError("The extraction gateway's spending quota is exhausted.", response=response)
-            if single_attempt:
-                response.raise_for_status()
-                break
-            if images and not router_images and not format_retries and response.status_code in (400, 415, 422):
+            if (not single_attempt and images and not router_images and not format_retries
+                    and response.status_code in (400, 415, 422)):
                 logging.getLogger(__name__).warning("Legacy vision rejected, retrying without images")
                 format_retries = 1
                 payload = {**payload, "messages": [payload["messages"][0], {"role": "user", "content": prompt}]}
                 continue
             if response.status_code in (401, 403, 429):
-                label = "API_KEY" if active_key is self.api_key else "FALLBACK_API_KEY"
-                logging.getLogger(__name__).warning("Gateway returned HTTP %s for %s", response.status_code, label)
-            if response.status_code in (401, 403, 429) and fallback is not None and attempt < 5:
-                active_key, fallback = fallback, None
-                continue
-            if getattr(response, "status_code", None) in (429, 502, 503, 504) and attempt < 5:
+                primary = active_key is self.api_key
+                code = gateway_error_code(response)
+                expired = code in _EXPIRED_CODES
+                logging.getLogger(__name__).warning(
+                    "Gateway HTTP %s key=%s attempt=%s expired=%s",
+                    response.status_code, "primary" if primary else "fallback", attempt + 1, expired,
+                )
+                if (primary and response.status_code == 401 and not expired and not primary_only
+                        and not retried_auth and attempt < 5):
+                    retried_auth = True
+                    time.sleep(1)
+                    continue
+                if fallback is not None and attempt < 5:
+                    primary_failure, primary_code = response, code
+                    active_key, fallback = fallback, None
+                    continue
+                if not primary and response.status_code in (401, 403):
+                    # A rejected backup must not mask the primary's quota or prevent recovery.
+                    if primary_failure.status_code == 429 and primary_code == "quota_exceeded":
+                        raise GatewayQuotaError("The primary gateway quota is exhausted.", response=primary_failure)
+                    if primary_failure.status_code in (401, 429) and primary_code not in _EXPIRED_CODES and attempt < 5:
+                        active_key = self.api_key
+                        time.sleep(2**attempt)
+                        continue
+                    expired = expired and primary_code in _EXPIRED_CODES
+                if response.status_code == 429 and code == "quota_exceeded":
+                    raise GatewayQuotaError("The extraction gateway's spending quota is exhausted.", response=response)
+                if response.status_code in (401, 403) and expired:
+                    raise BatchError("The gateway confirmed API key expiration. Renew the configured credentials.", status=503)
+            if not single_attempt and response.status_code in (408, 429, 500, 502, 503, 504) and attempt < 5:
                 time.sleep(min(30, (2**attempt) * 2))
                 continue
             response.raise_for_status()
@@ -202,7 +237,7 @@ class CustomLLM(LLM):
 def configured_llm() -> CustomLLM:
     key = os.getenv("API_KEY", "").strip()
     if not key:
-        raise BatchError("api key expired.", status=503)
+        raise BatchError("The extraction service is missing its API key.", status=503)
     return CustomLLM(
         model=setting("MODEL_NAME", "gpt-5-2"),
         endpoint_url=setting("API_URL", API_URL),

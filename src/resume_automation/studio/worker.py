@@ -99,17 +99,17 @@ def process_slot(store, batch, lease, slot, folder):
                   batch, slot, type(exc).__name__, location.name, location.lineno)
         if isinstance(exc, BatchError):
             message = str(exc)
+        elif isinstance(exc, GatewayQuotaError):
+            message = "The extraction gateway's spending quota is exhausted. Restore quota before retrying this resume."
         elif isinstance(exc, ValidationError):
             log.error("Gateway validation batch=%s slot=%s fields=%s", batch, slot, ", ".join(validation_paths(exc)))
             message = "The extraction service returned invalid resume fields after a retry. Retry this file."
         elif isinstance(exc, (GatewayOutputError, Template2GatewayOutputError)):
             message = "The extraction service returned an incomplete response. Check the model's output budget and retry."
         elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 401:
-            message = "api key expired."
+            message = "The extraction gateway rejected authentication (401). Retry this file or check the configured keys."
         elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 403:
             message = "The extraction gateway denied access. Check the configured API keys."
-        elif isinstance(exc, GatewayQuotaError):
-            message = "The extraction gateway's spending quota is exhausted. Restore quota before retrying this resume."
         elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
             message = "The extraction gateway reported a rate or quota limit. Check the provider limits and retry."
         elif isinstance(exc, requests.RequestException):

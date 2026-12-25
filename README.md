@@ -14,7 +14,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 Set `API_KEY` in `.env` for the Coforge gateway. The optional `FALLBACK_API_KEY` is used when the primary key receives HTTP 401, 403, or 429. Run `.\run.cmd` and open **http://127.0.0.1:8000**. Outside Windows, use `uv run --locked python -m resume_automation.studio`.
 
-Test each layout in Studio by uploading your resume, selecting a template, and clicking **Convert batch**. Use **New batch** to repeat with another layout. If Studio shows `api key expired.`, set a valid `API_KEY` in `.env` and restart Studio. A spending-quota error requires an available gateway allowance.
+Test each layout in Studio by uploading your resume, selecting a template, and clicking **Convert batch**. Use **New batch** to repeat with another layout. Studio retries an ambiguous primary 401 before switching keys during normal extraction. If authentication keeps failing, check the configured credentials and restart Studio after changing `.env`. A spending-quota error requires an available gateway allowance.
 
 ## Follow a resume through the code
 
