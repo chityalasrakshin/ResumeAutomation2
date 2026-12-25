@@ -45,7 +45,7 @@ CONTACT = re.compile(
     r"|telephone|location|(?:mobile|phone|contact) (?:no\.?|number)",
     re.I,
 )
-ADMIN = re.compile(r"availability|notice period|visa(?: status)?|citizenship|references?", re.I)
+ADMIN = re.compile(r"availability|notice period|visa(?: status)?|citizenship|references?|referees?|declaration", re.I)
 QUALIFICATIONS = re.compile(r"(?:educational )?qualifications?\s*(?:and|&|\|)\s*certifications?", re.I)
 _OTHER = re.compile(
     r"(?:roles?\s*(?:&|and)\s*|key )?responsibilities|business domains?|target role alignment|"
@@ -66,6 +66,7 @@ def private_line(raw):
     label, _ = section_parts(line)
     return bool(
         re.search(r"#HRJ#", line, re.I)
+        or re.search(r"\b\d{10}\b", line)
         or PAGE.fullmatch(line)
         or ADMIN.fullmatch(label)
         or re.match(

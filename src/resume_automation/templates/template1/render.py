@@ -87,7 +87,7 @@ def render_document(suffix, content, folder, template):
     from resume_automation.core.cache import cached_resume
     from resume_automation.templates.fields import canonical_filename
 
-    resume, issues = cached_resume(suffix, content)
+    resume, issues = cached_resume(suffix, content, require_primary=True)
     document = render_table(resume, template, folder / canonical_filename(resume, resume_filename))
     return document, len(issues)
 

@@ -14,7 +14,7 @@ from pydantic import Field, SecretStr
 
 from resume_automation.compat.universal.schema import Contract, router_schema
 from resume_automation.core.errors import BatchError
-from resume_automation.core.settings import setting
+from resume_automation.core.settings import setting, strict_primary
 
 API_URL = "https://quasarmarket.coforge.com/qag/llmrouter-api/v2/chat/completions"
 
@@ -81,12 +81,14 @@ class CustomLLM(LLM):
     def _call(self, prompt: str, stop=None, **kwargs) -> str:
         images = kwargs.get("page_images")
         user_content = prompt
+        # Quasar validates ImageContentPart.image_url as a string.
+        router_images = strict_primary() or kwargs.get("router_images") or kwargs.get("schema_name") == "RepairPatch"
         if images:
             user_content = [{"type": "text", "text": prompt}]
             for image in images:
                 mime = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
                 url = f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"
-                user_content.append({"type": "image_url", "image_url": {"url": url, "detail": "high"}})
+                user_content.append({"type": "image_url", "image_url": url if router_images else {"url": url, "detail": "high"}})
         payload = {
             "model": self.model,
             "messages": [
@@ -110,7 +112,7 @@ class CustomLLM(LLM):
         if stop:
             payload["stop"] = stop
         active_key = self.api_key
-        fallback = self.fallback_api_key
+        fallback = None if router_images else self.fallback_api_key
         format_retries = 0
         single_attempt = kwargs.get("single_attempt", False)
         for index in range(1 if single_attempt else 7):
@@ -121,7 +123,8 @@ class CustomLLM(LLM):
                     self.endpoint_url,
                     headers={"Content-Type": "application/json", "X-API-KEY": active_key.get_secret_value()},
                     json=payload,
-                    timeout=(10, 120),
+                    # Requests uses the connect timeout while uploading the JSON body.
+                    timeout=(60, 240) if images else (10, 120),
                     allow_redirects=False,
                 )
             except (requests.ConnectionError, requests.Timeout):
@@ -129,10 +132,19 @@ class CustomLLM(LLM):
                     raise
                 time.sleep(2**attempt)
                 continue
+            if response.status_code == 429 and router_images:
+                try:
+                    detail = response.json().get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                if isinstance(detail, dict) and detail.get("error") == "quota_exceeded":
+                    logging.getLogger(__name__).warning("Primary gateway cost quota exceeded (HTTP 429)")
+                    response.raise_for_status()
             if single_attempt:
                 response.raise_for_status()
                 break
-            if images and not format_retries and response.status_code in (400, 415, 422):
+            if images and not router_images and not format_retries and response.status_code in (400, 415, 422):
+                logging.getLogger(__name__).warning("Legacy vision rejected, retrying without images")
                 format_retries = 1
                 payload = {**payload, "messages": [payload["messages"][0], {"role": "user", "content": prompt}]}
                 continue
@@ -188,7 +200,7 @@ def configured_llm() -> CustomLLM:
         endpoint_url=setting("API_URL", API_URL),
         api_key=SecretStr(key),
         fallback_api_key=SecretStr(fallback)
-        if (fallback := os.getenv("FALLBACK_API_KEY", "").strip())
+        if not strict_primary() and (fallback := os.getenv("FALLBACK_API_KEY", "").strip())
         else None,
         max_tokens=int(setting("MAX_TOKENS", "16000")),
     )

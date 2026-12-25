@@ -107,7 +107,9 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
         selected = selection(state)
         get_template(selected)
         content = path.read_bytes()
-        resume, issues = cached_resume(path.suffix, content, extractor)
+        # Interactive runs stop at review on a failed repair. Automatic runs
+        # must fail before a layout can publish an unreviewed extraction.
+        resume, issues = cached_resume(path.suffix, content, extractor, require_primary=automatic)
         return dict(template_id=selected, canonical_key=sha256(content).hexdigest(), canonical_version=1, extracted_data=resume.model_dump(),
                     additional_details=resume.additional_info, overviews_checked=True, flagged_issues=issues, coverage_issues=[])
 

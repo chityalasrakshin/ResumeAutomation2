@@ -170,6 +170,8 @@ def skill_rows(markdown):
         line = line.strip("# ")
         if skill_section(label) or (label.casefold() == "testing skills" and detail):
             active, blocked = True, False
+        elif active and line.startswith("- ") and label.lower() == "stakeholder engagement":
+            continue
         elif skill_boundary(line, label):
             active = False
             project = heading == PROJECTS or re.match(r"^(?:project\b|name of the project)", label, re.I)
@@ -179,6 +181,8 @@ def skill_rows(markdown):
                 continue
         elif blocked or (explicit and not active and _PROJECT_TECH.fullmatch(label)):
             continue
+        elif active and line.startswith("- ") and " - " in line[2:]:
+            line = line.replace(" - ", "\n- ")
         elif active and detail and re.match(r"^[^:|]+\s[-–—]\s", line):
             line = f"{label}: {detail}"
         elif active and COLUMN_LABEL.match(line):

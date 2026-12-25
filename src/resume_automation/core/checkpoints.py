@@ -71,7 +71,7 @@ def _process_thread(graph, path, approve_all, digest, template_id):
 
         # A review of another layout can update the shared facts. Refresh the
         # checkpoint before reusing its document, even when the master is unchanged.
-        latest, issues = cached_resume(path.suffix, path.read_bytes())
+        latest, issues = cached_resume(path.suffix, path.read_bytes(), require_primary=True)
         if latest.model_dump() != snapshot.values["extracted_data"]:
             graph.update_state(config, {"extracted_data": latest.model_dump(), "flagged_issues": issues,
                                         "additional_details": latest.additional_info}, as_node="extract")

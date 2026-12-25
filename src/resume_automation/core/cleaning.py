@@ -17,17 +17,33 @@ HEADINGS = {
 }
 
 
+def join_ordinals(raw):
+    raw = re.sub(r"(?<=\d)\s+(st|nd|rd|th)\b", r"\1", raw, flags=re.I)
+    raw = re.sub(r"(\d(?:st|nd|rd|th))\s+,\s*(?=\d{4})", r"\1, ", raw, flags=re.I)
+    return raw
+
+
 def clean_text(raw):
+    raw = join_ordinals(raw)
+    # Consecutive Word textboxes can hold individual digits of a year or version.
+    raw = re.sub(r"(?m)^\[Textbox\] (\d{2,3})\s*\n\[Textbox\] (\d{1,2})\s*$",
+                 lambda m: "[Textbox] " + m[1] + m[2] if len(m[1] + m[2]) == 4 else m[0], raw)
+    raw = re.sub(r"(?m)^\[Textbox\] (\d+)\n\[Textbox\] \.\n\[Textbox\] (\d+)\n\[Textbox\] v$",
+                 r"[Textbox] \1.\2v", raw)
     lines = []
     in_skills = False
     raw = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", raw.replace("\x02", "-"))
     raw = re.sub(r"(?<=[a-z])(?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4})", " ", raw)
     for line in raw.splitlines():
         line = line.strip()
-        if PAGE.fullmatch(line) or re.fullmatch(r"official\s*:\s*sensitive", line, re.I):
+        if PAGE.fullmatch(line) or re.search(r"\bpage\s+\d+\s+of\s+\d+$", line, re.I):
+            continue
+        if re.fullmatch(r"official\s*:\s*sensitive", line, re.I):
             continue
         line = normalize_bullet(line)
-        line = re.sub(MARKS, " ", line)
+        if in_skills:
+            line = re.sub(r"\|(?:\s*\|)+\s*(?=- )", "| ", line)
+        line = re.sub(MARKS, ", " if in_skills else " ", line)
         line = re.sub(r"\|(?:\s*\|)+", " ", line)
         line = re.sub(r"\.(?:\s+\.)+\s*$", ".", line)
         line = " ".join(line.split())

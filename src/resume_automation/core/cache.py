@@ -12,6 +12,7 @@ from pathlib import Path
 from resume_automation.core.cleaning import clean_text
 from resume_automation.core.extractor import request_repair, request_resume
 from resume_automation.core.schema import Resume, from_extractor
+from resume_automation.core.settings import strict_primary
 from resume_automation.core.sources import load_source
 from resume_automation.core.validation import repair_targets, verify_resume
 from resume_automation.studio.config import Settings
@@ -21,8 +22,11 @@ from resume_automation.studio.config import Settings
 def transaction(digest):
     if not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("Invalid extraction cache key.")
-    directory = Path(os.getenv("RESUME_CACHE_DIR") or Settings.load().directory / "canonical-v1")
+    directory = Path(os.getenv("RESUME_CACHE_DIR") or Settings.load().directory / "canonical-v2")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if strict_primary():
+        directory = directory / "strict-v2"
+        directory.mkdir(exist_ok=True, mode=0o700)
     database = directory / (digest + ".sqlite")
     # One transaction per digest lets unrelated uploads proceed independently.
     # A worker failure releases the lock. Only verified, complete entries commit.
@@ -34,11 +38,16 @@ def transaction(digest):
         yield db
 
 
-def cached_resume(suffix, content, extractor=None):
+def cached_resume(suffix, content, extractor=None, *, require_primary=False):
+    require_primary = require_primary or strict_primary()
     with transaction(sha256(content).hexdigest()) as db:
         row = db.execute("SELECT payload, issues FROM extraction").fetchone()
         if row:
-            return Resume.model_validate_json(row[0]), json.loads(row[1])
+            cached = Resume.model_validate_json(row[0])
+            issues = json.loads(row[1])
+            if not require_primary or not any(i.startswith("Repair failed") for i in issues):
+                return cached, issues
+            db.execute("DELETE FROM extraction")
         source = load_source(suffix.lower(), content, preserve_layout=True)
         source.text = clean_text(source.text)
         if extractor is not None:
@@ -47,15 +56,20 @@ def cached_resume(suffix, content, extractor=None):
             evidence = (source.text, source.page_images) if source.page_images else source.text
             resume = request_resume(evidence)
         issues = verify_resume(resume, source.text, source.tables)
+        if require_primary and extractor is None and "Review the candidate name." in issues:
+            raise ValueError("Candidate name is missing or unsupported.")
         enabled = os.getenv("RESUME_REPAIR_PASS", "on").strip().lower() in {"1", "yes", "true", "on"}
         if extractor is None and enabled and repair_targets(resume, issues):
             try:
                 patched = request_repair(resume.model_copy(deep=True), issues.copy(), source)
                 remaining = verify_resume(patched, source.text, source.tables, baseline=resume, flags=issues)
             except Exception as exc:
+                if require_primary:
+                    raise
                 # Never log the response or Pydantic errors containing private evidence.
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 reason = f"HTTP {status}" if status else type(exc).__name__
+                issues.append(f"Repair failed ({reason}).")
                 logging.getLogger(__name__).warning("Resume repair skipped (%s)", reason)
             else:
                 resume, issues = patched, remaining

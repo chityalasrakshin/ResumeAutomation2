@@ -25,7 +25,7 @@ from resume_automation.compat.universal.extraction import (
     repair_native_pdf_bullet_wraps,
 )
 from resume_automation.compat.universal.mapping import EDUCATION, SUMMARY
-from resume_automation.core.cleaning import decode_text
+from resume_automation.core.cleaning import PAGE, decode_text, join_ordinals, normalize_bullet
 from resume_automation.core.errors import BatchError
 from resume_automation.core.evidence.overviews import _OVERVIEW, WORK_ITEMS, word_sections
 from resume_automation.core.evidence.section_evidence import (
@@ -240,6 +240,57 @@ def read_word(content, capture=None, *, preserve_layout=False):
     )
 
 
+def restore_pdf_spaces(page, text):
+    """Some PDFs position words separately without encoding the space glyph."""
+    if not re.search(r"[A-Za-z]{25,}|[A-Z]{15,}", text):
+        return text
+    native = page.get_textpage()
+    try:
+        count = native.count_chars()
+        raw = native.get_text_range(0, count)
+        if len(raw) != count:
+            return text  # Ligatures can invalidate the character offsets.
+        replacements = {}
+        for match in re.finditer(r"\b[A-Za-z0-9-]{6,}\b", raw):
+            parts = []
+            right = None
+            for index in range(*match.span()):
+                left, bottom, end, top = native.get_charbox(index, loose=True)
+                height = top - bottom
+                if right is not None and 0 < height and .06 * height < left - right < height:
+                    parts.append(" ")
+                parts.append(raw[index])
+                right = end
+            # Uniform tracking separates nearly every letter, not distinct words.
+            if parts.count(" ") * 2 < len(match[0]):
+                replacements.setdefault(match[0], set()).add("".join(parts))
+    finally:
+        native.close()
+    words = {k: next(iter(v)) for k, v in replacements.items() if len(v) == 1 and k not in v}
+    return re.sub(r"\b[A-Za-z0-9-]{6,}\b", lambda m: words.get(m[0], m[0]), text)
+
+
+def strip_running_stories(pages):
+    """Remove repeated margin text only at page edges, before joining soft wraps."""
+    from collections import Counter
+
+    rows = [page.splitlines() for page in pages]
+
+    def edges(lines):
+        for line in lines[:1] + lines[-2:]:
+            value = line.strip().rstrip(".")
+            if (len(value) >= 8 and not section_heading(value)
+                    and not normalize_bullet(line).startswith(("- ", "[", "|"))
+                    and (value.isupper() or re.search(r"-[A-Z]{5,}$", value)
+                         or line == lines[0])):
+                yield value
+
+    counts = Counter(value for lines in rows for value in set(edges(lines)))
+    running = {v for v, count in counts.items() if count > 1}
+    for index, lines in enumerate(rows):
+        pages[index] = "\n".join(line for line in lines if line.strip().rstrip(".") not in running and not PAGE.fullmatch(line.strip()))
+
+
 def read_pdf(content, capture=None, *, preserve_layout=False):
     pages = []
     image_texts = []
@@ -279,7 +330,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                         bitmap.close()
                 if preserve_layout:
                     pages.append(_repair_pdf_bullet_wraps(text) if use_ocr
-                                 else pdf_page_text(page, len(pages) + 1, text))
+                                 else restore_pdf_spaces(page, pdf_page_text(page, len(pages) + 1, text)))
                 else:
                     pages.append(text)
                 if len(page_images) > len(image_texts):
@@ -288,8 +339,10 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                     capture(page, len(pages), text, use_ocr)
             finally:
                 page.close()
+    if preserve_layout:
+        strip_running_stories(pages)
     return SourceDocument(
-        join_pdf_pages(pages) if preserve_layout else repair_native_pdf_bullet_wraps("\n\n".join(pages)),
+        join_ordinals(join_pdf_pages(pages)) if preserve_layout else repair_native_pdf_bullet_wraps("\n\n".join(pages)),
         ["Review text recognized from scans."] if scanned else [],
         # Preserve role headers that the narrative reader might join to a preceding bullet.
         project_text="" if preserve_layout else "\n\n".join(pages),

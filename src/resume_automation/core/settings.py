@@ -8,6 +8,10 @@ TEXT_FORMATS = {".txt", ".md", ".html", ".htm"}
 WRITER_FORMATS = {".doc", ".odt", ".rtf"}
 
 
+def strict_primary():
+    return os.getenv("RESUME_STRICT_PRIMARY", "").lower() in {"on", "true", "1", "yes"}
+
+
 def setting(name, default=None):
     """Template-specific overrides take precedence over existing installation settings."""
     return os.getenv("TEMPLATE2_" + name, os.getenv(name, default))

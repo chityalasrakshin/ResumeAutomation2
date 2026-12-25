@@ -20,13 +20,13 @@ ORDER = (SUMMARY, CERTS, SKILLS, JOBS, PROJECTS, AWARDS)
 
 ALIASES = {
     SUMMARY: r"(?:(?:professional|profile|career|executive|personal) )?(?:summary|profile|objective)|about me",
-    CERTS: r"(?:professional |technical )?certifications?|certificates?|licenses and certifications",
+    CERTS: r"(?:professional |technical )?certifications?|certificates?|licenses and certifications|training (?:and|&) certifications?",
     SKILLS: r"(?:(?:core|technical|key|professional) )*(?:skills|competencies|expertise)"
     r"(?: (?:and|&) (?:tools|technologies))?|tools (?:and|&) technologies|core .+ expertise",
     JOBS: r"(?:(?:professional|work|employment|career|organi[sz]ational) )?(?:experience|history)|employment",
     PROJECTS: r"(?:(?:key|academic|selected|personal) )?projects?(?: (?:details|experience|portfolio))?"
     r"|experience profile|(?:master['’]s |academic )?dissertation",
-    AWARDS: r"(?:(?:key|engineering|professional) )*(?:achievements?|awards?|recognition|accomplishments?)"
+    AWARDS: r"(?:(?:key|engineering|professional) )*(?:achievements?|awards?|recognition|accomplishments?|accolades|honou?rs)"
     r"(?: (?:and|&) (?:achievements?|awards?|recognition))?",
     EDUCATION: r"education(?:al)?(?: (?:background|qualifications?|details))?|academic qualifications?",
 }
@@ -92,7 +92,7 @@ LINK = re.compile(
     re.I,
 )
 PHONE = re.compile(
-    r"(?<![\w/])(?:(?:\+?\d{1,3}[\s.-]*)?(?:\(\d{2,5}\)|\d{2,5})[\s.-]*\d{3,5}"
+    r"\b\d{10}\b|(?<![\w/])(?:(?:\+?\d{1,3}[\s.-]*)?(?:\(\d{2,5}\)|\d{2,5})[\s.-]*\d{3,5}"
     r"[\s.-]*\d{3,5}|\d{3}[- ]\d{4})(?![\w/])"
 )
 CONTACT_LABEL = re.compile(
