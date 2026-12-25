@@ -64,6 +64,7 @@ class CanonicalTests(TestCase):
         with transaction(sha256(content).hexdigest()) as db:
             self.assertIsNone(db.execute("SELECT payload FROM extraction").fetchone())
 
+    @patch.dict(os.environ, RESUME_VISION="on")
     def test_native_pdf_images_skip_blank_page_and_cache_only_text(self):
         original = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
         upload = BytesIO()
@@ -94,7 +95,7 @@ class CanonicalTests(TestCase):
             with self.subTest(fmt=fmt), patch("resume_automation.core.sources.MAX_VISION_PAGES", 1), patch(
                 "resume_automation.core.sources.ocr", side_effect=["First page", "Second page"]
             ):
-                source = load_source(suffix, upload.getvalue(), preserve_layout=True)
+                source = load_source(suffix, upload.getvalue(), preserve_layout=True, include_images=True)
                 self.assertIn("Second page", source.text)
                 self.assertEqual(len(source.page_images), 1)
                 self.assertLessEqual(len(source.page_images[0]), MAX_VISION_BYTES)

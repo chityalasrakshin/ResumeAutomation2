@@ -291,7 +291,7 @@ def strip_running_stories(pages):
         pages[index] = "\n".join(line for line in lines if line.strip().rstrip(".") not in running and not PAGE.fullmatch(line.strip()))
 
 
-def read_pdf(content, capture=None, *, preserve_layout=False, include_images=True):
+def read_pdf(content, capture=None, *, preserve_layout=False, include_images=False):
     pages = []
     image_texts = []
     page_images = []
@@ -351,7 +351,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False, include_images=Tru
     )
 
 
-def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False, include_images=True):
+def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False, include_images=False):
     try:
         if suffix == ".docx":
             source = read_word(content, capture_word, preserve_layout=preserve_layout)
@@ -385,7 +385,7 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserv
                 for index in range(frame_count):
                     image.seek(index)
                     frames.append(ocr(image))
-                    if index < MAX_VISION_PAGES and not uniform_image(image):
+                    if include_images and index < MAX_VISION_PAGES and not uniform_image(image):
                         page_images.append(vision_jpeg(image))
                         image_texts.append(frames[-1])
             source = SourceDocument("\n\n".join(frames), ["Review text recognized from scans."],

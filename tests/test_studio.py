@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -15,8 +16,8 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from docx import Document
-from PIL import Image
-from requests import HTTPError
+from PIL import Image, ImageDraw, ImageFont
+from requests import HTTPError, Response
 
 from resume_automation.core.office import writer_export
 from resume_automation.core.sources import load_source
@@ -63,6 +64,53 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(client.get("/health").status_code, 200)
                 self.assertEqual(client.get("/", auth=("tester", "wrong")).status_code, 401)
                 self.assertEqual(client.get("/api/session", auth=("tester", "secret")).status_code, 200)
+
+    def test_scanned_pdf_full_extraction_retry_repair_and_download(self):
+        from resume_automation.core.schema import GatewayResume, Project
+
+        scan = Image.new("RGB", (1000, 320), "white")
+        font_path = Path(__file__).parents[1] / "src/resume_automation/studio/static/dm-sans.ttf"
+        ImageDraw.Draw(scan).multiline_text((24, 20), "Taylor Example\nClient: Orbit\nTested systems.",
+                                            font=ImageFont.truetype(str(font_path), 38), fill="black", spacing=18)
+        upload = BytesIO()
+        scan.save(upload, format="PDF", resolution=144)
+        upload.seek(0)
+        submission = self.client.post("/api/batches", headers={"Idempotency-Key": str(uuid4())},
+                                      data={"files": (upload, "scan.pdf"), "template_id": "template2"})
+        self.assertEqual(submission.status_code, 202)
+        batch, lease = self.store.claim()
+        self.assertEqual(batch, submission.json["id"])
+        full = GatewayResume(candidate_name="Taylor Example", skills=[], summary=[], achievements=[],
+                             certifications=[], education=[], projects=[Project(client="Orbit", description="Tested systems.")])
+        replies = []
+        for status, content in [(401, ""), (403, ""), (200, full.model_dump_json()), (200, '{"edits":[]}')]:
+            reply = Response()
+            reply.status_code = status
+            reply._content = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            replies.append(reply)
+
+        with patch.dict(os.environ, API_KEY="test-primary", FALLBACK_API_KEY="test-backup",
+                        RESUME_REPAIR_PASS="on", RESUME_STRICT_PRIMARY="off"), patch(
+            "resume_automation.core.gateway.requests.post", side_effect=replies
+        ) as post, patch("resume_automation.core.sources.vision_jpeg", side_effect=AssertionError("Unexpected JPEG")):
+            os.environ.pop("RESUME_VISION", None)
+            self.assertTrue(process_slot(self.store, batch, lease, 1, self.root))
+        requests = [call.kwargs for call in post.call_args_list]
+        contracts = [r["json"]["response_format"]["json_schema"] for r in requests]
+        self.assertEqual([c["name"] for c in contracts], ["CanonicalResume"] * 3 + ["RepairPatch"])
+        self.assertEqual([r["headers"]["X-API-KEY"] for r in requests],
+                         ["test-primary", "test-primary", "test-backup", "test-primary"])
+        self.assertEqual(set(contracts[0]["schema"]["properties"]), set(GatewayResume.model_fields))
+        for request in requests:
+            self.assertTrue(all(isinstance(m["content"], str) for m in request["json"]["messages"]))
+        self.assertIn("Taylor Example", requests[0]["json"]["messages"][-1]["content"])
+        self.assertIn("targets", json.loads(requests[-1]["json"]["messages"][-1]["content"]))
+        result = self.client.get(submission.headers["Location"]).json
+        self.assertEqual(result["state"], "complete")
+        download = self.client.get(result["files"][0]["download_url"])
+        self.assertEqual(download.status_code, 200)
+        doc = Document(BytesIO(download.data))
+        self.assertEqual(doc.sections[0].first_page_header._element.xpath(".//w:t/text()"), ["Taylor Example"])
 
     def test_supported_batch_sizes(self):
         for number in (0, 6):

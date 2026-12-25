@@ -63,8 +63,8 @@ def _cached_resume(suffix, content, extractor=None, *, require_primary=False, se
             if not (retry_identity or retry_repair):
                 return cached, issues
             db.execute("DELETE FROM extraction")
-        options = {"include_images": False} if sections_only else {}
-        source = load_source(suffix.lower(), content, preserve_layout=True, **options)
+        include_images = not sections_only and os.getenv("RESUME_VISION", "off").strip().lower() in {"on", "1", "true", "yes"}
+        source = load_source(suffix.lower(), content, preserve_layout=True, include_images=include_images)
         source.text = clean_text(source.text, preserve_skill_headings=True)
         if sections_only:
             resume = request_sections(source.text)
