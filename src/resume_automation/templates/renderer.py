@@ -29,6 +29,7 @@ from resume_automation.compat.table.template_engine import (
     _write,
 )
 from resume_automation.core.schema import Resume
+from resume_automation.templates.education import format_education
 from resume_automation.templates.template2.render import word_text
 
 ROLE_WORDS = re.compile(
@@ -70,7 +71,7 @@ def sections(resume):
         ("Professional Summary", resume.summary), ("Certifications", resume.certifications),
         ("Technical Skills", skills), ("Total Experience", [resume.total_experience]),
         ("Project Experience", list(assignments(resume))), ("Key Achievements", resume.achievements),
-        ("Education", resume.education), ("Languages", [", ".join(lines(resume.languages))]),
+        ("Education", format_education(resume.education)), ("Languages", [", ".join(lines(resume.languages))]),
         ("Additional Information", resume.additional_info),
     ):
         entries = values if heading == "Project Experience" else list(lines(values))

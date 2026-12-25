@@ -15,6 +15,7 @@ from resume_automation.compat.table.template_engine import _items
 from resume_automation.compat.universal.mapping import MARK, PROJECTS, mask
 from resume_automation.core.evidence.overviews import WORK_ITEMS
 from resume_automation.core.evidence.summary import summary_items
+from resume_automation.templates.education import format_education
 from resume_automation.templates.template2.presentation import (
     display_duration,
     display_resume,
@@ -164,7 +165,7 @@ def write_document(data, template_path, output_path, *, additional_details=(), p
     section("TECHNICAL SKILLS", skill_entries)
     section(project_heading, project_entries(resume.projects, additional_details))
     section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
-    section("Education:", bullets("education_1", resume.education))
+    section("Education:", bullets("education_1", format_education(resume.education)))
     _prepare_bookmarks(body, header, keep_bookmarks)
 
     target = Path(output_path)

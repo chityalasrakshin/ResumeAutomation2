@@ -3,7 +3,7 @@
 from resume_automation.compat.table.schema import CoforgeResumeSchema as TableResume
 from resume_automation.compat.universal.schema import CoforgeResumeSchema as UniversalResume
 
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 
 
 def canonical_filename(data, fallback):

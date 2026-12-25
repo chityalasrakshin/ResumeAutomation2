@@ -38,6 +38,30 @@ class LayoutTests(unittest.TestCase):
     def write(self, number):
         write_canonical(self.resume, get_template(f"template{number}").master, self.path, table=number == 1)
 
+    def test_education_order_and_spacing_in_all_layouts(self):
+        self.resume.education = [
+            "2018-2020 | Example University, Melbourne | Master of Computing | GPA: 3.9",
+            "Bachelor of Science (Physics) from North College, 08/2015",
+            "Graduate Diploma\nWest Institute",
+            "Master of Engineering – 2022",
+            "Diploma in Design",
+        ]
+        expected = [
+            "Master of Computing | Example University | 2018 – 2020",
+            "Bachelor of Science (Physics) | North College | 2015",
+            "Graduate Diploma | West Institute",
+            "Master of Engineering | 2022",
+            "Diploma in Design",
+        ]
+        for number in (1, 2, 3):
+            with self.subTest(template=number):
+                self.write(number)
+                body = Document(self.path).element.body
+                paragraphs = ["".join(p.xpath(".//w:t/text()")) for p in body.xpath(".//w:p")]
+                heading = "Education" if number == 1 else "Education:"
+                start = paragraphs.index(heading) + 1
+                self.assertEqual(paragraphs[start:start + len(expected)], expected)
+
     def test_table_defects(self):
         self.write(1)
         text = "Jane Example\nProfessional Summary\nBuilt reliable systems.\nTechnical Skills\nTools\nPython"

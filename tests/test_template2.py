@@ -286,8 +286,8 @@ class PublicationTests(unittest.TestCase):
             doc.add_paragraph(line)
         source = BytesIO()
         doc.save(source)
-        expected = [first + " | 2017–2021 | 8.583 CGPA",
-                    second + " | Example University | 2021–2023 | GPA: 3.8/4"]
+        expected = ["B.Tech – Electronics & Communication Engineering (ECE) | Example College | 2017 – 2021",
+                    second + " | Example University | 2021 – 2023"]
         with TemporaryDirectory() as tmp:
             path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2", source_only=True)
             paragraphs = Document(path).paragraphs

@@ -18,6 +18,7 @@ from resume_automation.compat.table.presentation import (
 )
 from resume_automation.core.gateway import configured_llm
 from resume_automation.core.schema import Record, Resume
+from resume_automation.templates.education import format_education
 from resume_automation.templates.renderer import lines, sections
 
 LEAK = re.compile(
@@ -54,7 +55,7 @@ def expected_units(r, table):
         ("Total Experience", [r.total_experience] if r.total_experience else []),
         ("Project Experience", projects),
         ("Key Achievements", r.achievements),
-        ("Education", r.education),
+        ("Education", format_education(r.education)),
         ("Languages", [", ".join(r.languages)] if r.languages else []),
         ("Additional Information", r.additional_info),
     ]:
@@ -157,7 +158,7 @@ def visual_audit(pdf_path, resume, template_id, *, enabled=False):
 def visible_resume(resume):
     r = Resume.model_validate(without_contacts(resume, resume.model_dump(exclude={"email", "phone"})))
     r.candidate_name = r.candidate_name or "Candidate Profile"
-    for field in ("summary", "certifications", "education", "languages", "achievements", "additional_info"):
+    for field in ("summary", "certifications", "languages", "achievements", "additional_info"):
         setattr(r, field, list(lines(getattr(r, field))))
     r.skills = {key: list(lines(items)) for key, items in r.skills.items()}
     for parent in r.projects:
