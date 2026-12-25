@@ -1,5 +1,6 @@
 """Serve the batch API and return completed documents and previews."""
 
+import os
 import secrets
 import zipfile
 from hashlib import sha256
@@ -65,6 +66,7 @@ def register_routes(app: Flask, store: Store, settings: Settings, static: Path) 
             ],
             fileMB=settings.file_mb,
             extensions=sorted(FORMATS),
+            gatewayReady=bool(os.getenv("API_KEY", "").strip()),
             retentionHours=settings.retention_hours,
         )
         if len(request.cookies.get(COOKIE, "")) != 64:

@@ -45,7 +45,9 @@ def cached_resume(suffix, content, extractor=None, *, require_primary=False):
         if row:
             cached = Resume.model_validate_json(row[0])
             issues = json.loads(row[1])
-            if not require_primary or not any(i.startswith("Repair failed") for i in issues):
+            retry_identity = require_primary and "Review the candidate name." in issues
+            retry_repair = strict_primary() and any(i.startswith("Repair failed") for i in issues)
+            if not (retry_identity or retry_repair):
                 return cached, issues
             db.execute("DELETE FROM extraction")
         source = load_source(suffix.lower(), content, preserve_layout=True)
@@ -64,7 +66,7 @@ def cached_resume(suffix, content, extractor=None, *, require_primary=False):
                 patched = request_repair(resume.model_copy(deep=True), issues.copy(), source)
                 remaining = verify_resume(patched, source.text, source.tables, baseline=resume, flags=issues)
             except Exception as exc:
-                if require_primary:
+                if strict_primary():
                     raise
                 # Never log the response or Pydantic errors containing private evidence.
                 status = getattr(getattr(exc, "response", None), "status_code", None)

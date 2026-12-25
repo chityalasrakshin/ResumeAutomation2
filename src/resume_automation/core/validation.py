@@ -1658,6 +1658,7 @@ def verify_edits(resume, text, baseline, flags):
             if field == "title" and (
                 len(value) > 120 or re.search(r"[.!?]\s+[A-Z]", value)
                 or key(value) == key(original.description)
+                or not re.search(r"(?<!\w)" + r"\s+".join(map(re.escape, value.split())) + r"(?!\w)", body, re.I)
             ):
                 raise ValueError("Invalid project title.")
             rows = value if field == "summary" else [value]

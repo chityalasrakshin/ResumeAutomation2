@@ -54,6 +54,11 @@ class PrimaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid project title"):
                 verify_resume(proposed, source.text, baseline=data, flags=issues)
         self.assertEqual(data.projects[0].title, "")
+        edit = gateway.return_value.invoke.call_args.kwargs["output_schema"]["$defs"]["RepairEdit"]
+        self.assertFalse(edit["additionalProperties"])
+        self.assertEqual(edit["properties"]["target"]["enum"], ["projects.0.title"])
+        values = edit["properties"]["values"]
+        self.assertEqual((values["minItems"], values["maxItems"], values["items"]["maxLength"]), (1, 1, 120))
 
     @patch("resume_automation.core.cache.request_repair", side_effect=ValueError("bad patch"))
     @patch("resume_automation.core.cache.request_resume")
@@ -66,6 +71,26 @@ class PrimaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "bad patch"):
                     cached_resume(".txt", b"Taylor Example\nOrbit\nTested systems.")
         self.assertEqual(repair.call_count, 2)
+
+    @patch("resume_automation.core.cache.request_repair")
+    @patch("resume_automation.core.cache.request_resume")
+    def test_studio_keeps_verified_resume_after_invalid_project_title(self, extract, repair):
+        extract.return_value = record(Project(client="Orbit", description="Tested systems."))
+
+        def invalid_title(resume, issues, source):
+            resume.projects[0].title = "Unsupported project title. " * 6
+            return resume
+
+        repair.side_effect = invalid_title
+        with TemporaryDirectory() as directory, patch.dict(
+            os.environ, RESUME_CACHE_DIR=directory, RESUME_STRICT_PRIMARY="off", RESUME_REPAIR_PASS="on"
+        ):
+            for _ in range(2):
+                resume, issues = cached_resume(".txt", b"Taylor Example\nOrbit\nTested systems.", require_primary=True)
+                self.assertEqual(resume.projects[0].title, "")
+                self.assertIn("Repair failed (ValueError).", issues)
+        extract.assert_called_once()
+        repair.assert_called_once()
 
 
 class ProjectTests(unittest.TestCase):

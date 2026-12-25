@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from resume_automation.compat.table.extraction import GatewayOutputError, validation_paths
 from resume_automation.core.gateway import GatewayOutputError as Template2GatewayOutputError
+from resume_automation.core.gateway import GatewayQuotaError
 from resume_automation.studio.config import MIB, Settings
 from resume_automation.studio.conversion import convert, published_document
 from resume_automation.studio.store import LEASE_SECONDS, Store
@@ -103,8 +104,12 @@ def process_slot(store, batch, lease, slot, folder):
             message = "The extraction service returned invalid resume fields after a retry. Retry this file."
         elif isinstance(exc, (GatewayOutputError, Template2GatewayOutputError)):
             message = "The extraction service returned an incomplete response. Check the model's output budget and retry."
-        elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code in (401, 403):
+        elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 401:
+            message = "api key expired."
+        elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 403:
             message = "The extraction gateway denied access. Check the configured API keys."
+        elif isinstance(exc, GatewayQuotaError):
+            message = "The extraction gateway's spending quota is exhausted. Restore quota before retrying this resume."
         elif isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
             message = "The extraction gateway reported a rate or quota limit. Check the provider limits and retry."
         elif isinstance(exc, requests.RequestException):
@@ -112,7 +117,7 @@ def process_slot(store, batch, lease, slot, folder):
         else:
             message = "Conversion could not finish. Check the original file or contact the operator."
         store.fail_slot(batch, lease, slot, message)
-        return True
+        return False
     store.save(batch, lease, slot, result.document.name, result.document.read_bytes(),
                result.preview.read_bytes() if result.preview else None, result.warnings)
     return True

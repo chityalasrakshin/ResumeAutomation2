@@ -65,6 +65,10 @@ class GatewayOutputError(ValueError):
     """A gateway reply cannot be used as a structured extraction."""
 
 
+class GatewayQuotaError(requests.HTTPError):
+    """The gateway's spending allowance is exhausted."""
+
+
 class CustomLLM(LLM):
     model: str
     endpoint_url: str
@@ -112,9 +116,10 @@ class CustomLLM(LLM):
         if stop:
             payload["stop"] = stop
         active_key = self.api_key
-        fallback = None if router_images else self.fallback_api_key
         format_retries = 0
         single_attempt = kwargs.get("single_attempt", False)
+        primary_only = strict_primary() or single_attempt or kwargs.get("schema_name") == "RepairPatch"
+        fallback = None if primary_only else self.fallback_api_key
         for index in range(1 if single_attempt else 7):
             # Six normal attempts plus at most one retry without images.
             attempt = index - format_retries
@@ -132,14 +137,17 @@ class CustomLLM(LLM):
                     raise
                 time.sleep(2**attempt)
                 continue
-            if response.status_code == 429 and router_images:
+            if response.status_code == 429:
                 try:
                     detail = response.json().get("detail")
                 except (ValueError, AttributeError):
                     detail = None
                 if isinstance(detail, dict) and detail.get("error") == "quota_exceeded":
-                    logging.getLogger(__name__).warning("Primary gateway cost quota exceeded (HTTP 429)")
-                    response.raise_for_status()
+                    if fallback is not None and attempt < 5:
+                        logging.getLogger(__name__).warning("Primary gateway quota exhausted, trying configured fallback")
+                        active_key, fallback = fallback, None
+                        continue
+                    raise GatewayQuotaError("The extraction gateway's spending quota is exhausted.", response=response)
             if single_attempt:
                 response.raise_for_status()
                 break
@@ -194,7 +202,7 @@ class CustomLLM(LLM):
 def configured_llm() -> CustomLLM:
     key = os.getenv("API_KEY", "").strip()
     if not key:
-        raise BatchError("The extraction service is not configured. Contact the operator.", status=503)
+        raise BatchError("api key expired.", status=503)
     return CustomLLM(
         model=setting("MODEL_NAME", "gpt-5-2"),
         endpoint_url=setting("API_URL", API_URL),

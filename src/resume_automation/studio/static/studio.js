@@ -113,6 +113,8 @@ function buildSelector() {
 }
 
 function renderSelection() {
+  const missingKey = config.gatewayReady === false;
+  byId("key-error").hidden = !missingKey;
   byId("layouts").disabled = isSubmitting;
   const missing = selectedLayout.minBatchSize - files.length;
   const rule = selectedLayout.minBatchSize === selectedLayout.maxBatchSize
@@ -147,7 +149,7 @@ function renderSelection() {
   byId("drop").hidden = files.length >= selectedLayout.maxBatchSize;
   byId("choose").disabled = isSubmitting;
   byId("convert").hidden = !files.length;
-  byId("convert").disabled = isSubmitting || missing > 0 || files.length > selectedLayout.maxBatchSize;
+  byId("convert").disabled = missingKey || isSubmitting || missing > 0 || files.length > selectedLayout.maxBatchSize;
   byId("convert").firstChild.textContent = isSubmitting
     ? "Submitting… "
     : "Convert batch ";
