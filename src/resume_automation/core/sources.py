@@ -291,7 +291,7 @@ def strip_running_stories(pages):
         pages[index] = "\n".join(line for line in lines if line.strip().rstrip(".") not in running and not PAGE.fullmatch(line.strip()))
 
 
-def read_pdf(content, capture=None, *, preserve_layout=False):
+def read_pdf(content, capture=None, *, preserve_layout=False, include_images=True):
     pages = []
     image_texts = []
     page_images = []
@@ -308,7 +308,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
                     text_page.close()
                 width, height = page.get_size()
                 use_ocr = len(text) < 32 or (len(text) < 500 and has_large_image(page, width * height))
-                vision = preserve_layout and len(pages) < MAX_VISION_PAGES
+                vision = include_images and preserve_layout and len(pages) < MAX_VISION_PAGES
                 if use_ocr or vision:
                     if min(width, height) <= 0 or (use_ocr and width * height * 4 > MAX_PIXELS):
                         raise BatchError("A PDF page exceeds the rendering limit.")
@@ -351,7 +351,7 @@ def read_pdf(content, capture=None, *, preserve_layout=False):
     )
 
 
-def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False):
+def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserve_layout=False, include_images=True):
     try:
         if suffix == ".docx":
             source = read_word(content, capture_word, preserve_layout=preserve_layout)
@@ -373,7 +373,7 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None, preserv
                 text = root.text_content()
             source = SourceDocument(text, [])
         elif suffix == ".pdf":
-            source = read_pdf(content, capture_pdf, preserve_layout=preserve_layout)
+            source = read_pdf(content, capture_pdf, preserve_layout=preserve_layout, include_images=include_images)
         else:
             with Image.open(BytesIO(content)) as image:
                 frame_count = getattr(image, "n_frames", 1)

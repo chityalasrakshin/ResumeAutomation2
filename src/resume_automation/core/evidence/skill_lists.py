@@ -23,7 +23,7 @@ _SKILL_SECTION = re.compile(
     re.I,
 )
 _SKILL_CATEGORY = re.compile(
-    r"(?:(?:programming|query|scripting) languages?|(?:cloud|data|cloud & data) platforms?|"
+    r"(?:(?:(?:programming|query|scripting) )?languages?|(?:cloud|data|cloud & data) platforms?|"
     r"databases?(?: & storage)?|frameworks?(?: & libraries)?|libraries|operating systems?|"
     r"(?:[\w&/-]+\s+){0,3}tools(?: used)?|"
     r"cloud(?: & devops)?|devops|ci/cd|data integration|etl(?: & data integration)?|"
@@ -313,8 +313,17 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str, *, prepared
             if not in_skills_section and (not value.endswith((",", ";")) or _SKILL_SECTION.fullmatch(label)):
                 active_category = ""
 
-    # Use explicit lists first so terms repeated in prose retain the author's
-    # more specific categories. Only positive usage statements supply new tools.
+    recover_usage(skills, markdown)
+    if modules := skills.get("Modules & Products"):
+        skills["Modules & Products"] = specific_modules(modules)
+
+
+def recover_usage(skills, markdown):
+    def add_skills(category, value):
+        for item in skill_items(value, coordinated=True):
+            if not any(item.casefold() == entry.casefold() for group in skills.values() for entry in group):
+                skills.setdefault(category, []).append(item)
+
     for line in markdown.splitlines():
         if re.search(r"\b(?:no|not|never|without)\b", line, re.I):
             continue
@@ -336,8 +345,7 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str, *, prepared
             for name in skill_items(usage[1], coordinated=True):
                 if re.fullmatch(r"[A-Z.][\w./+#-]*(?: [A-Z0-9][\w./+#-]*){0,3}(?: \([A-Z0-9/-]+\))?", name):
                     add_skills("Tools & Technologies", name)
-    if modules := skills.get("Modules & Products"):
-        skills["Modules & Products"] = specific_modules(modules)
+
 
 
 def is_skill_heading(text: str) -> bool:

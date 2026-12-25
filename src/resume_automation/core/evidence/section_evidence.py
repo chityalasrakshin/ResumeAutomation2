@@ -217,3 +217,23 @@ def explicit_sections(text):
     if EDUCATION in result:
         result[EDUCATION] = education_entries(result[EDUCATION])
     return result
+
+
+def supported(value, text):
+    # Keep product punctuation and token boundaries (AP must not match SAP).
+    if not value:
+        return False
+    value = " ".join(value.split())
+    text = " ".join(text.split())
+    if any(mark in value for mark in "(),"):
+        value = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", value)
+        text = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", text)
+    if re.fullmatch(r"[\w-]+ testing", value, re.I):
+        level = value.split()[0]
+        if re.search(
+            r"\b" + re.escape(level) + r"(?:,\s*| and )(?:(?:[\w-]+,\s*)*(?:and )?[\w-]+) testing\b",
+            text,
+            re.I,
+        ):
+            return True
+    return bool(value and re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.I))

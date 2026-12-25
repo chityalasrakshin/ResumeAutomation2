@@ -10,8 +10,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from resume_automation.core.cleaning import clean_text
-from resume_automation.core.extractor import request_repair, request_resume
-from resume_automation.core.schema import Resume, from_extractor
+from resume_automation.core.extractor import request_repair, request_resume, request_sections
+from resume_automation.core.schema import Resume, ResumeSections, from_extractor
 from resume_automation.core.settings import strict_primary
 from resume_automation.core.sources import load_source
 from resume_automation.core.validation import repair_targets, verify_resume
@@ -39,8 +39,21 @@ def transaction(digest):
 
 
 def cached_resume(suffix, content, extractor=None, *, require_primary=False):
+    return _cached_resume(suffix, content, extractor, require_primary=require_primary)
+
+
+def cached_pdf_sections(content):
+    """Extract and verify six public sections using only PDF text at the gateway."""
+    resume, issues = _cached_resume(".pdf", content, sections_only=True)
+    return ResumeSections.model_validate(resume.model_dump(include=set(ResumeSections.model_fields))), issues
+
+
+def _cached_resume(suffix, content, extractor=None, *, require_primary=False, sections_only=False):
     require_primary = require_primary or strict_primary()
-    with transaction(sha256(content).hexdigest()) as db:
+    digest = sha256(content).hexdigest()
+    if sections_only:
+        digest = sha256(("pdf-sections-v1:" + digest).encode()).hexdigest()
+    with transaction(digest) as db:
         row = db.execute("SELECT payload, issues FROM extraction").fetchone()
         if row:
             cached = Resume.model_validate_json(row[0])
@@ -50,20 +63,24 @@ def cached_resume(suffix, content, extractor=None, *, require_primary=False):
             if not (retry_identity or retry_repair):
                 return cached, issues
             db.execute("DELETE FROM extraction")
-        source = load_source(suffix.lower(), content, preserve_layout=True)
-        source.text = clean_text(source.text)
-        if extractor is not None:
+        options = {"include_images": False} if sections_only else {}
+        source = load_source(suffix.lower(), content, preserve_layout=True, **options)
+        source.text = clean_text(source.text, preserve_skill_headings=True)
+        if sections_only:
+            resume = request_sections(source.text)
+        elif extractor is not None:
             resume = from_extractor(extractor(source))
         else:
             evidence = (source.text, source.page_images) if source.page_images else source.text
             resume = request_resume(evidence)
-        issues = verify_resume(resume, source.text, source.tables)
+        options = {"sections_only": True} if sections_only else {}
+        issues = verify_resume(resume, source.text, source.tables, **options)
         if require_primary and extractor is None and "Review the candidate name." in issues:
             raise ValueError("Candidate name is missing or unsupported.")
         enabled = os.getenv("RESUME_REPAIR_PASS", "on").strip().lower() in {"1", "yes", "true", "on"}
         if extractor is None and enabled and repair_targets(resume, issues):
             try:
-                patched = request_repair(resume.model_copy(deep=True), issues.copy(), source)
+                patched = request_repair(resume.model_copy(deep=True), issues.copy(), source, **options)
                 remaining = verify_resume(patched, source.text, source.tables, baseline=resume, flags=issues)
             except Exception as exc:
                 if strict_primary():

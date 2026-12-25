@@ -24,13 +24,16 @@ class Project(Assignment):
     sub_projects: list[Assignment] = Field(default_factory=list)
 
 
-class Resume(Record):
+class ResumeSections(Record):
     candidate_name: str
     summary: list[str]
     certifications: list[str]
     skills: dict[str, list[str]]
     achievements: list[str]
     education: list[str]
+
+
+class Resume(ResumeSections):
     projects: list[Project]
     languages: list[str] = Field(default_factory=list)
     additional_info: list[str] = Field(default_factory=list)
@@ -73,6 +76,10 @@ def from_extractor(payload):
         phone=data.phone,
         total_experience=data.total_experience,
     )
+
+
+class GatewaySections(ResumeSections):
+    skills: list[SkillCategory]
 
 
 class GatewayResume(Resume):

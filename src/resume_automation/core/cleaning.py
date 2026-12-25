@@ -23,7 +23,7 @@ def join_ordinals(raw):
     return raw
 
 
-def clean_text(raw):
+def clean_text(raw, *, preserve_skill_headings=False):
     raw = join_ordinals(raw)
     # Consecutive Word textboxes can hold individual digits of a year or version.
     raw = re.sub(r"(?m)^\[Textbox\] (\d{2,3})\s*\n\[Textbox\] (\d{1,2})\s*$",
@@ -54,7 +54,7 @@ def clean_text(raw):
             label,
         ):
             in_skills = heading == "Skills" or label.endswith("skills")
-        if heading:
+        if heading and not (preserve_skill_headings and heading == "Skills"):
             line = f"[{heading}]"
         elif (
             not in_skills

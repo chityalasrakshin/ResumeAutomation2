@@ -12,7 +12,7 @@ import pypdfium2 as pdfium
 from docx import Document
 from PIL import Image
 
-from resume_automation.core.cache import cached_resume, save_review, transaction
+from resume_automation.core.cache import cached_pdf_sections, cached_resume, save_review, transaction
 from resume_automation.core.cleaning import clean_text
 from resume_automation.core.schema import Project, Resume
 from resume_automation.core.sources import MAX_VISION_BYTES, MAX_VISION_EDGE, SourceDocument, load_source
@@ -43,6 +43,26 @@ def resume(**fields):
 class CanonicalTests(TestCase):
     def setUp(self):
         isolate_cache(self)
+
+    def test_text_only_pdf_sections_have_independent_schema_and_cache(self):
+        content = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
+        keys = {"candidate_name", "summary", "certifications", "skills", "achievements", "education"}
+        payload = resume().model_dump(include=keys)
+        payload["skills"] = []
+        with patch("resume_automation.core.extractor.configured_llm") as gateway, patch(
+            "resume_automation.core.sources.vision_jpeg", side_effect=AssertionError("Unexpected image")
+        ):
+            gateway.return_value.invoke.return_value = json.dumps(payload)
+            result, issues = cached_pdf_sections(content)
+            self.assertEqual(cached_pdf_sections(content), (result, issues))
+            gateway.return_value.invoke.assert_called_once()
+            call = gateway.return_value.invoke.call_args
+            self.assertIsInstance(call.args[0], str)
+            self.assertNotIn("page_images", call.kwargs)
+            self.assertEqual(set(call.kwargs["output_schema"]["properties"]), keys)
+            self.assertEqual(set(result.model_dump()), keys)
+        with transaction(sha256(content).hexdigest()) as db:
+            self.assertIsNone(db.execute("SELECT payload FROM extraction").fetchone())
 
     def test_native_pdf_images_skip_blank_page_and_cache_only_text(self):
         original = (Path(__file__).parent / "fixtures" / "layered-profile.pdf").read_bytes()
@@ -354,6 +374,45 @@ class CanonicalTests(TestCase):
                 "Tools": ["Software Performance Monitors & Profilers", "Postman"],
             },
         )
+
+    def test_named_skill_rows_own_their_items_in_both_modes(self):
+        text = ("Skills\nTesting Methods: regression testing\n"
+                "Application Software: Office (Word, Excel and PowerPoint) and Microsoft Outlook\n"
+                "Release Tools: Git\nVersion Control: Git\n"
+                "## A chapter abroad\nAutomated API tests with Postman and Playwright.")
+        for sections_only in (False, True):
+            data = resume(skills={"Tools": ["Postman", "Playwright", "Git"],
+                                  "Applications": ["Office (Word, Excel and PowerPoint) and Microsoft Outlook"]})
+            verify_resume(data, text, sections_only=sections_only)
+            self.assertEqual(list(data.skills.items()), [
+                ("Testing Methods", ["regression testing"]),
+                ("Application Software", ["Office (Word, Excel and PowerPoint)", "Microsoft Outlook"]),
+                ("Release Tools", ["Git"]), ("Version Control", ["Git"]),
+            ])
+
+    def test_mixed_skills_rejoin_wraps_and_scope_narrative_suggestions(self):
+        data = resume(skills={"Tools": ["Git", "Postman", "JMeter"],
+                              "Analysis": ["root-cause", "analysis", "root-cause analysis"]})
+        verify_resume(data, "Skills\nTools & CI/CD: Git\n- Automated checks using Postman.\n"
+                      "- Investigated defects using root-cause\nanalysis.\n"
+                      "**Selected engagements**\n- Performed tests using JMeter.")
+        self.assertEqual(data.skills, {"Tools & CI/CD": ["Git", "Postman"],
+                                      "Analysis": ["root-cause analysis"]})
+
+    def test_pipe_continuation_stays_in_its_named_row(self):
+        text = "Key Skills\nAutomation: Playwright | CI/CD\n| Agent evaluation | API automation"
+        data = resume(skills={"Agent evaluation": ["API automation"]})
+        verify_resume(data, text)
+        self.assertEqual(data.skills, {"Automation": ["Playwright", "CI/CD", "Agent evaluation", "API automation"]})
+
+    def test_no_usable_skills_section_requires_descriptive_evidence(self):
+        from resume_automation.core.evidence.skill_evidence import selected_skills
+
+        titles = "Skills\nN/A\nExperience\nPostman and Playwright Engineer"
+        model = {"Tools": ["Postman", "Playwright"]}
+        self.assertEqual(selected_skills(model, titles), {})
+        self.assertEqual(selected_skills({}, titles + "\nAutomated API tests with Postman and Playwright."),
+                         model)
 
     def test_skill_columns_and_project_only_fallback(self):
         data = resume()

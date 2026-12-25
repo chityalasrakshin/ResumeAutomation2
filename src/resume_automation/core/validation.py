@@ -14,7 +14,7 @@ from resume_automation.compat.universal.mapping import (
     SKILLS,
     SUMMARY,
 )
-from resume_automation.compat.universal.schema import ProjectBlock, split_skills
+from resume_automation.compat.universal.schema import ProjectBlock
 from resume_automation.core.cleaning import (
     HEADINGS,
     clean_text,
@@ -30,18 +30,10 @@ from resume_automation.core.evidence.section_evidence import (
     section_boundary,
     section_heading,
     section_parts,
+    supported,
 )
-from resume_automation.core.evidence.skill_lists import (
-    _NARRATIVE,
-    clean_skill,
-    excluded_skill,
-    is_skill_heading,
-    recover_skill_lists,
-    skill_boundary,
-    skill_columns,
-    skill_rows,
-    skill_section,
-)
+from resume_automation.core.evidence.skill_evidence import named_skill_items, selected_skills, skill_key
+from resume_automation.core.evidence.skill_lists import excluded_skill, is_skill_heading
 from resume_automation.core.experience import join_date_wraps, location_or_roster, role_header, work_entries
 from resume_automation.core.schema import Assignment, Project
 from resume_automation.core.settings import strict_primary
@@ -97,222 +89,6 @@ def responsibilities(values, source, issues):
         else:
             bullets.append(item)
     return unique(bullets)
-
-
-def supported(value, text):
-    # Keep product punctuation and token boundaries (AP must not match SAP).
-    if not value:
-        return False
-    value = " ".join(value.split())
-    text = " ".join(text.split())
-    if any(mark in value for mark in "(),"):
-        value = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", value)
-        text = re.sub(r"\s*([,(])\s*|\s*(\))", r"\1\2", text)
-    if re.fullmatch(r"[\w-]+ testing", value, re.I):
-        level = value.split()[0]
-        if re.search(
-            r"\b" + re.escape(level) + r"(?:,\s*| and )(?:(?:[\w-]+,\s*)*(?:and )?[\w-]+) testing\b",
-            text,
-            re.I,
-        ):
-            return True
-    return bool(value and re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.I))
-
-
-def skill_key(item):
-    token = key(item)
-    if re.fullmatch(r"mssqlserver(?:\d{4}(?:/\d{4})*)?", token):
-        return "mssqlserver"
-    return {"hpalm": "alm", "msvsloadtester": "msvsloadtest"}.get(token, token)
-
-
-def verified_skills(categories, text, issues):
-    # A pipe-separated bullet can wrap in the middle of a product name.
-    source_text = text
-    # Honor explicit skill boundaries, including column bullets flattened by Word.
-    normalized = {}
-    for label, values in categories.items():
-        items = []
-        for value in values:
-            if items and items[-1] + "\n" + value in text and re.match(r"(?:DevOps|Management)\b", value):
-                items[-1] += " " + value
-            elif " - " in value and (value.replace(" - ", "\n- ") in text
-                                    or value.replace(" - ", " | - ") in text or "- " + value in text):
-                items.extend(value.split(" - "))
-            else:
-                items.append(value)
-        normalized[label] = items
-    categories = normalized
-    text = re.sub(r"(?<=\bAzure)\n(?=DevOps\b)|(?<=\bDeployment)\n(?=Management\b)", " ", text, flags=re.I)
-    # Narrative competency sections precede the actual technical list in some PDFs.
-    text = re.sub(
-        r"^core competencies[ \t]*\n.*?(?=^technical skills[ \t]*$)",
-        lambda m: "" if re.search(r"\b(?:extensive experience|proficient in|in-depth knowledge)\b", m[0], re.I)
-        else m[0], text, flags=re.I | re.M | re.S,
-    )
-    text = re.sub(r"^(\d+\.[\dx]+,.*),\s*([A-Za-z ]+:)$", r"\1\n\2", text, flags=re.M)
-    for category in categories:
-        if len(category) > 4 and "," not in category:
-            text = re.sub(r"^(" + re.escape(category) + r") +(?=\w)", r"\1: ", text, flags=re.M)
-    skill_lines = []
-    for line in skill_rows(text).splitlines():
-        if (
-            skill_lines
-            and skill_lines[-1].startswith("- ")
-            and "|" in skill_lines[-1]
-            and ("|" in line or skill_lines[-1].endswith("|"))
-            and not line.startswith("- ")
-            and not dates(line)
-        ):
-            skill_lines[-1] += " " + line
-        else:
-            skill_lines.append(line)
-    text = "\n".join(skill_lines)
-    explicit = defaultdict(list)
-    active = False
-    category = ""
-    columns = []
-    for line in text.splitlines():
-        if line.startswith("- ") and category and ":" not in line and "|" not in line:
-            category = ""
-        line = line.strip("- ")
-        label, detail = section_parts(line)
-        if skill_section(label):
-            active, category, columns = True, "", []
-            if not detail:
-                continue
-            line = detail
-        elif not active or not line:
-            continue
-        elif dates(line) or skill_boundary(line, label):
-            active, category = False, ""
-            continue
-        cells = line.strip("| ").split("|")
-        if headers := skill_columns(line):
-            columns = headers
-            continue
-        if columns and len(columns) == len(cells):
-            for column, value in zip(columns, cells):
-                explicit[column].extend(split_skills(value))
-            continue
-        columns = []
-        if line.lower() in {"domains", "testing & quality engineering"}:
-            category = line
-            continue
-        if line.count("|") >= 2 and ":" not in line.partition("|")[0]:
-            explicit[category or "Tools"].extend(line.split("|"))
-            continue
-        pair = re.fullmatch(r"([^:|]{1,90})\s*[:|]\s*(.*)", line)
-        if pair:
-            category, line = pair[1].strip(), pair[2]
-        if category and line:
-            explicit[category].extend(split_skills(line))
-
-    recovered = {}
-    skill_text = "\n".join("Employment" if dates(line) else line for line in text.splitlines())
-    recover_skill_lists(
-        recovered,
-        "\n".join(
-            line for line in skill_text.replace("[Skills]", "Skills").splitlines() if line.count("|") < 2
-        ),
-        prepared=True,
-    )
-    listed = [clean_skill(v) for group in (explicit, recovered) for values in group.values() for v in values]
-    quoted = [item for group in categories.values() for item in group if supported(item, source_text)]
-    listed = [v for v in listed if sum(supported(item, v) for item in quoted) < 2 or v in quoted]
-    listed_keys = {key(v) for v in listed}
-    result = defaultdict(list)
-    seen = set()
-    for label, values in [*explicit.items(), *categories.items(), *recovered.items()]:
-        if label.casefold() != "domain" and excluded_skill(label.strip(" :")):
-            continue
-        if label.casefold() == "skill sets / testing methodology":
-            # This section mixes named methods with descriptions of work.
-            # Recover quoted product names from usage statements independently.
-            values = [
-                v
-                for v in values
-                if len(v.split()) <= 4
-                and not re.search(r"^(?:and|with|for|across)\b|[,;]|\b(?:using|within|across)\b", v, re.I)
-            ]
-        label = label.strip(" :")
-        if label.casefold() in {"[skills]", "tools & technologies", "tools & technology"}:
-            label = "Tools"
-        category_heading = re.search(r"^(?:- )?" + re.escape(label) + r"\s*(?:[:|]|$)", text, re.I | re.M)
-        corrupted = any(
-            label.casefold().startswith(name.casefold() + " ") for name in explicit if name != label
-        )
-        if (
-            not label
-            or "|" in label
-            or re.search(r"[;:]", label)
-            or (len(label.split()) > 8 and not category_heading)
-            or (corrupted and not category_heading)
-            or any(label.casefold().endswith(" " + h) for h in HEADINGS)
-            or not (
-                category_heading
-                or is_skill_heading(label)
-                or label in recovered
-                or ("insurance" in label.casefold() and supported(label, text))
-                or label
-                in {
-                    "Languages",
-                    "Testing",
-                    "Skills",
-                    "Cloud & DevOps",
-                    "Programming Languages",
-                    "Methodologies & Frameworks",
-                    "Health Insurance",
-                    "General Insurance",
-                }
-            )
-        ):
-            label = "Skills"
-        for value in values:
-            if value not in quoted and sum(supported(item, value) for item in quoted) >= 2 and "," not in value:
-                continue
-            if _NARRATIVE.match(value):
-                continue
-            for item in (s for part in value.split("|") for s in split_skills(part)):
-                item = " ".join(item.split())
-                version = re.fullmatch(r"\d+(?:\.\d+)+", item) and re.search(
-                    r"\b[A-Za-z][\w ]+ \d+(?:\.\d+)+(?:,\s*\d+(?:\.\d+)+)*,\s*"
-                    + re.escape(item) + r"\b", source_text
-                )
-                if not version:
-                    item = clean_skill(item)
-                if item.lower() in {"investigation", "triage", "prioritization", "retesting", "developers"}:
-                    continue
-                if not item:
-                    continue
-                if item.casefold() in {"domains", "testing & quality engineering", "[skills]"}:
-                    continue
-                if ":" in item and item.partition(":")[0] in explicit:
-                    item = item.partition(":")[2].strip()
-                for column in explicit:
-                    if item.startswith(column + " ") and item[len(column) + 1 :] in explicit[column]:
-                        item = item[len(column) + 1 :]
-                        break
-                if item.isdecimal() or item.count("(") != item.count(")"):
-                    continue
-                if key(item) not in listed_keys and any(supported(item, v) for v in listed):
-                    continue
-                if _NARRATIVE.match(item) or (len(item.split()) > 10 and "(" not in item):
-                    continue
-                if not supported(item, text):
-                    # Keep the stated base product if the model supplied unsupported qualifiers.
-                    base = item.partition("(")[0].strip()
-                    issues.append(f"Unsupported skill: {item}")
-                    if base == item or not supported(base, text):
-                        continue
-                    item = base
-                token = skill_key(item)
-                if re.search(r"insurance", label, re.I):
-                    token = key(label) + ":" + token
-                if token and token not in seen:
-                    seen.add(token)
-                    result[label].append(item)
-    return dict(result)
 
 
 def dates(line):
@@ -1113,7 +889,7 @@ def restore_quoted_spaces(resume, text):
             setattr(resume, field, getattr(aligned, field))
 
 
-def verify_resume(resume, text, tables=(), *, baseline=None, flags=()):
+def verify_resume(resume, text, tables=(), *, baseline=None, flags=(), sections_only=False):
     """Ground a full extraction or recheck only edits to a verified baseline."""
     if baseline is not None:
         return verify_edits(resume, text, baseline, flags)
@@ -1133,24 +909,26 @@ def verify_resume(resume, text, tables=(), *, baseline=None, flags=()):
     resume.projects = expanded
     identity_body = text
     text = public_evidence(text)
-    group_client_assignments(resume.projects, text)
+    if not sections_only:
+        group_client_assignments(resume.projects, text)
     excluded, has_profile = recover_sections(resume, text)
-    recover_assignments(resume, text)
-    recover_role_fields(resume.projects, text)
-    recover_experience_lists(resume.projects, text)
-    # Recover verbatim wording if a long gateway bullet omitted an article.
-    quoted = {}
-    for line in text.splitlines():
-        if line.startswith("- ") and len(line.split()) >= 10:
-            quoted.setdefault(re.sub(r"\bthe ", "", section_tokens(line)), set()).add(line[2:])
-    for _, entry in project_paths(resume):
-        for i, duty in enumerate(entry.responsibilities):
-            matches = quoted.get(re.sub(r"\bthe ", "", section_tokens(duty)), ())
-            if len(matches) == 1:
-                entry.responsibilities[i] = next(iter(matches))
-    recover_named_assignments(resume, text)
-    recover_descriptions(resume, text, tables, issues)
-    resume.skills = verified_skills(resume.skills, text, issues)
+    if not sections_only:
+        recover_assignments(resume, text)
+        recover_role_fields(resume.projects, text)
+        recover_experience_lists(resume.projects, text)
+        # Recover verbatim wording if a long gateway bullet omitted an article.
+        quoted = {}
+        for line in text.splitlines():
+            if line.startswith("- ") and len(line.split()) >= 10:
+                quoted.setdefault(re.sub(r"\bthe ", "", section_tokens(line)), set()).add(line[2:])
+        for _, entry in project_paths(resume):
+            for i, duty in enumerate(entry.responsibilities):
+                matches = quoted.get(re.sub(r"\bthe ", "", section_tokens(duty)), ())
+                if len(matches) == 1:
+                    entry.responsibilities[i] = next(iter(matches))
+        recover_named_assignments(resume, text)
+        recover_descriptions(resume, text, tables, issues)
+    resume.skills = selected_skills(resume.skills, text, issues=issues)
     resume.candidate_name = clean_text(resume.candidate_name)
     source_words = " ".join(line.strip().removeprefix("- ") for line in text.splitlines() if line.strip())
     source_tokens = " ".join(re.findall(r"[\w+#]+", source_words.casefold()))
@@ -1204,6 +982,10 @@ def verify_resume(resume, text, tables=(), *, baseline=None, flags=()):
         if fresh:
             summary.append(" ".join(fresh))
     resume.summary = summary
+    if sections_only:
+        section_review_issues(resume, has_profile, issues, text)
+        finish_verification(resume)
+        return list(dict.fromkeys(issues))
     organization_text = LINK.sub(" ", source_words)
 
 
@@ -1374,12 +1156,7 @@ def verify_resume(resume, text, tables=(), *, baseline=None, flags=()):
             re.I,
         )
     ]
-    if suspicious_items(resume, "skills"):
-        issues.append("Review skills: possible heading or soft skill.")
-    if suspicious_items(resume, "certifications"):
-        issues.append("Review certifications: possible cross-section content.")
-    if has_profile and not resume.summary:
-        issues.append("Review summary: missing summary under a source heading.")
+    section_review_issues(resume, has_profile, issues, text)
     for path, entry in project_paths(resume):
         if id(entry) in period_flags:
             issues.append(f"Review {path}.duration: {period_flags[id(entry)]}.")
@@ -1391,6 +1168,15 @@ def verify_resume(resume, text, tables=(), *, baseline=None, flags=()):
             issues.append(f"Review {path}.description: unattributed project description.")
     finish_verification(resume)
     return list(dict.fromkeys(issues))
+
+
+def section_review_issues(resume, has_profile, issues, text):
+    if suspicious_items(resume, "skills") - named_skill_items(text, resume.skills):
+        issues.append("Review skills: possible heading or soft skill.")
+    if suspicious_items(resume, "certifications"):
+        issues.append("Review certifications: possible cross-section content.")
+    if has_profile and not resume.summary:
+        issues.append("Review summary: missing summary under a source heading.")
 
 
 def finish_verification(resume):
@@ -1649,8 +1435,13 @@ def verify_edits(resume, text, baseline, flags):
             value = period
             setattr(proposed[target][0], field, period)
         elif field == "skills":
-            if any(not set(items) <= set(old.get(k, [])) for k, items in value.items()):
-                raise ValueError("Unexpected skill addition.")
+            protected = named_skill_items(body, old)
+            if any((set(items) & protected) - set(value.get(k, ())) for k, items in old.items()):
+                raise ValueError("Cannot remove a named skills row item.")
+            retained = {k: [item for item in items if item in value[k]]
+                        for k, items in old.items() if value.get(k)}
+            if list(retained.items()) != list(value.items()):
+                raise ValueError("Skills repair must preserve the order and assignment of retained items.")
         elif field == "certifications":
             if not set(value) <= set(old):
                 raise ValueError("Unexpected certification addition.")
